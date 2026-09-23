@@ -46,10 +46,12 @@ Usage
 
 Exit status is 1 if any row was rejected or any stage failed, 2 if a published
 id changed meaning (nothing is written), and 3 if a stage could not reach its
-upstream host. The TSV written is always loadable — rejected rows are reported
-and left out — but a non-zero exit means the build is incomplete and something
-needs a human. Exit 3 is the one that says the human to fetch is not a
-maintainer of this repository; see `SourceUnavailable`.
+upstream host AND nothing else was wrong. The TSV written is always loadable —
+rejected rows are reported and left out — but a non-zero exit means the build is
+incomplete and something needs a human. Exit 3 is the one that says the human to
+fetch is not a maintainer of this repository; it is therefore a claim about this
+repository and is reported only when the build has no defect of its own to
+report. See `SourceUnavailable` and `verdict`.
 """
 
 from __future__ import annotations
@@ -102,7 +104,21 @@ RETRIES = 4
 BACKOFF = 3
 TIMEOUT = 60
 
+# HTTP codes that describe the SERVICE rather than the request, and so survive
+# their retries as an outage rather than as a defect. 502 and 504 are a gateway
+# reporting on what sits behind it, 503 is the service declaring itself
+# unavailable, and 408/429 reach the end of the loop only when backing off did
+# not help. Every one of them would give the same answer for the next accession,
+# which is what makes them worth a circuit breaker; a bare 500 would not, and is
+# handled as a statement about the request. See `fetch`.
+OUTAGE_CODES = frozenset({408, 429, 502, 503, 504})
+
 # Hosts this process has already proven unreachable, host -> what happened.
+#
+# A host lands here only for a failure that is ABOUT THE HOST: a connection that
+# could not be made, or one of `OUTAGE_CODES`. A 5xx that is about a single
+# request does not belong in here, because entering it stops fetches this build
+# could still have made -- see the retry loop in `fetch`.
 #
 # Without this a genuine outage costs RETRIES * TIMEOUT *per accession*, and
 # stage_curated alone asks ENA for hundreds. The build would not fail fast, it
@@ -345,10 +361,40 @@ def fetch(url: str, name: str, refresh: bool = False) -> bytes:
                     f"That is a statement about the request, not about the network; "
                     f"the accession is wrong, withdrawn, or no longer served."
                 ) from e
-            if attempt == RETRIES - 1:
+            if attempt < RETRIES - 1:
+                time.sleep(BACKOFF * 2 ** attempt)
+                continue
+            # THE RETRIES ARE SPENT. Which of the two answers this is depends on
+            # the code, and until 2026-09-23 it did not: every surviving 5xx
+            # recorded the HOST as unreachable, which is the wrong reading of
+            # most of them and had two costs. A single accession that reliably
+            # 500s poisoned `_UNREACHABLE` for every LATER fetch from that host,
+            # including the ones other stages needed; and because the stage then
+            # dropped out with `SourceUnavailable`, it exited 3 --
+            # "build-source-unavailable", which features-live.yml answers by
+            # skipping every assertion it has. A record this repository points at
+            # and cannot read became a green "not checked".
+            #
+            # So only the codes that mean "this service is not serving ANYONE
+            # right now" are host-wide. 502/504 are a gateway reporting on what
+            # sits behind it, 503 is the service saying it is unavailable, and
+            # 408/429 arrive here when a slow-down did not help -- none of them
+            # is a statement about this URL, and all of them would repeat on the
+            # next accession, which is what the circuit breaker exists for.
+            if e.code in OUTAGE_CODES:
                 _UNREACHABLE[host] = f"HTTP {e.code} {e.reason}"
                 raise SourceUnavailable(f"{url}: HTTP {e.code} {e.reason}") from e
-            time.sleep(BACKOFF * 2 ** attempt)
+            # Anything else -- a bare 500, a 501, a 505 -- is the server failing
+            # on THIS request while it answers others, which is the same kind of
+            # event as the 4xx above and gets the same treatment: fatal, and not
+            # laundered into someone else's outage. The host is left alone, so a
+            # stage that can still work still works.
+            raise SystemExit(
+                f"refusing to continue: {url} returned HTTP {e.code} {e.reason} on "
+                f"{RETRIES} attempts while {host} kept answering. That is a statement "
+                f"about the request, not about the network; treating it as an outage "
+                f"would report this repository's defect as somebody else's."
+            ) from e
         except (urllib.error.URLError, TimeoutError) as e:
             if attempt == RETRIES - 1:
                 _UNREACHABLE[host] = str(e)
@@ -1903,6 +1949,23 @@ def self_test() -> list:
     decided, defects = apply_signoff([], signed)
     want("a signature pointing at no row is reported",
          any("produced no such row" in d for d in defects))
+    decided, defects = apply_signoff([], signed, frozenset({"PLF:0000"}))
+    want("...unless the stage that would have built it never ran",
+         not defects)
+
+    # THE VERDICT, AND THE INVERTED CONTROL BESIDE IT. Every case here was the
+    # behaviour on 2026-09-23, when an unreachable stage also counted as a
+    # defect and `unreachable` was tested FIRST: a malformed sign-off line on a
+    # day EBI was down exited 3 saying "nothing about the repository needs
+    # fixing", and features-live.yml skips every assertion it has on a 3. The
+    # inverted control is the last one: exit 3 has to remain REACHABLE, or the
+    # fix is just a way of calling every outage a defect and the false red this
+    # exit code exists to prevent comes straight back.
+    want("a defect alone is exit 1", verdict(["a rejected row"], []) == 1)
+    want("an outage alone is exit 3", verdict([], ["ena: timed out"]) == 3)
+    want("a defect DURING an outage is exit 1, not 3",
+         verdict(["a malformed sign-off line"], ["ena: timed out"]) == 1)
+    want("a clean build is exit 0", verdict([], []) == 0)
 
     # THE INVERTED CONTROL. `date_added` is stamped from the clock on every row
     # on every run, so a digest defined over the whole row would lapse every
@@ -2373,7 +2436,9 @@ def read_signoff(path: Path) -> tuple[dict, list]:
     return out, problems
 
 
-def apply_signoff(rows: list, signed: dict) -> tuple[dict, list]:
+def apply_signoff(
+    rows: list, signed: dict, absent: frozenset = frozenset()
+) -> tuple[dict, list]:
     """Decide each row's review_status and curator. Returns (decided, defects).
 
     `decided` maps record id -> (review_status, curator). Four cases, and only
@@ -2385,10 +2450,20 @@ def apply_signoff(rows: list, signed: dict) -> tuple[dict, list]:
       named, no such row         -> 'proposed' for nobody, and a defect (the
                                     mirror of audit()'s orphan-provenance rule)
       not named                  -> 'proposed', exactly as before any of this
+
+    `absent` holds the ids of stages that could not reach their source this run,
+    and exempts them from the third case ONLY. A signature pointing at nothing
+    is normally a real finding, but when the stage that would have produced the
+    row never ran, "no such row" is a restatement of the outage and not an
+    independent fact about the repository -- and counting it as a defect makes
+    every outage look like 89 defects, which is precisely how `verdict` gets
+    talked out of exit 3. Nothing else is exempted: a digest that has LAPSED is
+    a real finding whoever was down, because the row it disagrees with is in
+    front of us.
     """
     decided, defects = {}, []
     have = {r.id for r in rows}
-    for rid in sorted(set(signed) - have):
+    for rid in sorted(set(signed) - have - absent):
         defects.append(
             f"SIGNOFF.tsv signs {rid} ({signed[rid]['curator']}), but this build "
             f"produced no such row -- a signature pointing at nothing is a silent "
@@ -2629,6 +2704,33 @@ def write_outputs(out: Path, rows: list, decided: dict) -> int:
     return n
 
 
+def verdict(defects: list, unreachable: list) -> int:
+    """The build's exit code: 1 if anything is this repository's fault, else 3
+    if a host was down, else 0.
+
+    DEFECTS OUTRANK OUTAGES, and that order is the whole of this function.
+    Until 2026-09-23 the two tests were the other way round and an unreachable
+    stage also counted as a defect, so any genuine defect that happened to
+    coincide with any outage -- a malformed sign-off line, a rejected row, a
+    stage that raised -- exited 3 beneath the sentence "nothing about the
+    repository needs fixing", which was then false. It was not only a mislabel:
+    `.github/workflows/features-live.yml` answers exit 3 by skipping every
+    assertion it has and reporting "not checked", so the defect went unsaid and
+    the job stayed green. A gate that cannot go red for a real defect is the
+    failure that whole design was written to end, arriving from the other side.
+
+    Exit 3 is a claim ABOUT this repository -- "incomplete, but nothing here is
+    wrong" -- and a defect falsifies it, so it may only be reached once
+    `defects` is empty. Reporting an outage alongside exit 1 is still worth
+    doing, and main() does; what it must not do is let the outage pick the code.
+    """
+    if defects:
+        return 1
+    if unreachable:
+        return 3
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--refresh", action="store_true", help="re-fetch every source")
@@ -2673,7 +2775,7 @@ def main() -> int:
     print("\nSelf-test -- every gate in build.py, against input that must trip it")
     print("\n".join(self_test()))
 
-    rows, defects, unreachable = [], [], []
+    rows, defects, unreachable, unreachable_blocks = [], [], [], []
     for n, stage in enumerate(STAGES, start=1):
         print(f"\nStage {n} — {stage.title}  [PLF:{stage.base:04d}"
               f"..PLF:{stage.base + stage.size - 1:04d}]")
@@ -2699,8 +2801,13 @@ def main() -> int:
             # --out there IS no baseline, which is exactly why it downgrades
             # itself to a warning rather than claiming a pass.
             print(f"  !! {stage.key} could not reach its source: {e}")
-            defects.append(f"{stage.key}: source unreachable, contributed no rows")
+            # NOT also appended to `defects`. Until 2026-09-23 it was, which is
+            # half of why the verdict below could call a real defect an outage:
+            # the two lists overlapped, so "are there defects that are not
+            # outages?" could not be asked. It is reported in its own block
+            # before the defect list, so nothing is quieter than it was.
             unreachable.append(f"{stage.key}: {e}")
+            unreachable_blocks.append(stage)
             continue
         except SystemExit:
             # A sourcing decision, not an outage: check_fetch_host refusing a
@@ -2760,7 +2867,15 @@ def main() -> int:
     # Read from the SOURCE tree, never from --out, and never written. See the
     # comment above read_signoff().
     signed, signoff_problems = read_signoff(SIGNOFF)
-    decided, signoff_defects = apply_signoff(rows, signed)
+    # The id blocks of the stages that never ran. A signature on one of those is
+    # unsigned-for by the outage, not by this repository -- see `apply_signoff`.
+    absent = frozenset(
+        f"PLF:{i:04d}"
+        for st in unreachable_blocks
+        for i in range(st.base, st.base + st.size)
+    )
+    decided, signoff_defects = apply_signoff(rows, signed, absent)
+    excused = sorted(set(signed) & absent)
     defects.extend(signoff_problems)
     defects.extend(signoff_defects)
     granted = sorted(r.id for r in rows if decided[r.id][0] != "proposed")
@@ -2772,6 +2887,13 @@ def main() -> int:
         for rid in granted:
             print(f"  ok    {rid} {decided[rid][0]} by {decided[rid][1]}")
 
+    if unreachable:
+        print(f"\n{len(unreachable)} stage(s) could not reach an upstream host:")
+        for u in unreachable:
+            print(f"  - {u}")
+        if excused:
+            print(f"  ({len(excused)} signature(s) name rows those stage(s) would "
+                  f"have built; not counted as defects)")
     if defects:
         print(f"\n{len(defects)} defect(s):")
         for d in defects:
@@ -2804,7 +2926,11 @@ def main() -> int:
         print("\nNothing was written. Use --show PLF:NNNN to read the row a digest")
         print("covers before you sign it; a signature on 64 hex characters nobody")
         print("read is not an attestation to anything.")
-        return 1 if defects else 0
+        # `verdict`, not `1 if defects else 0`. This mode prints the digests a
+        # curator is about to sign, so an unreachable stage matters here more
+        # than anywhere: the rows it would have contributed are simply absent
+        # from the listing, and 0 would say the listing is complete.
+        return verdict(defects, unreachable)
 
     n_prov = write_outputs(out, rows, decided)
 
@@ -2825,19 +2951,23 @@ def main() -> int:
     # is auto-passed, the build is still incomplete, and the id audit above has
     # already refused to overwrite a published table. What it buys is that a
     # reader, human or CI, can tell whose problem it is.
-    if unreachable:
+    rc = verdict(defects, unreachable)
+    if rc == 1:
+        print(f"\nexit 1: {len(defects)} defect(s) above. features.tsv holds only the")
+        print("rows that passed, so it loads -- but this build is incomplete.")
+        if unreachable:
+            print(f"{len(unreachable)} stage(s) also could not reach an upstream host,")
+            print("and that is NOT why this build is exit 1. The defects above are this")
+            print("repository's and are not excused by the outage; fix them, then re-run")
+            print("when the host is back to find out what the missing stage(s) would say.")
+    elif rc == 3:
         print(f"\nexit 3: build-source-unavailable — {len(unreachable)} stage(s) "
               f"could not reach an upstream host:")
         for u in unreachable:
             print(f"  - {u}")
         print("This build is INCOMPLETE and must not be published. Re-run when the")
-        print("host is back; nothing about the repository needs fixing.")
-        return 3
-    if defects:
-        print(f"\nexit 1: {len(defects)} defect(s) above. features.tsv holds only the")
-        print("rows that passed, so it loads -- but this build is incomplete.")
-        return 1
-    return 0
+        print("host is back; nothing else about the repository needs fixing.")
+    return rc
 
 
 if __name__ == "__main__":

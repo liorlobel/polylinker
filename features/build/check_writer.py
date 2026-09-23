@@ -29,7 +29,11 @@ and deterministically, on every push:
      passed it.
 
 And it runs at full strength while doing so. The rows are not a fixture: they
-are the ~900 records of the shipped `features/features.tsv`, rebuilt through
+are ~~the ~900 records~~ **every record** of the shipped
+`features/features.tsv` (**struck 2026-09-23:** there were 89 when this was
+written and 113 now, so the figure was wrong by an order of magnitude the day
+it was typed and would have drifted again by the next stage; no count belongs
+in a comment no test pins, and the run prints the true one), rebuilt through
 `check_signoff.row_from_tsv` so that every signed cell goes through the same
 canonicalisation the digest is defined over, and the signatures are the real
 ones in `features/SIGNOFF.tsv`. A network outage used to leave the writer

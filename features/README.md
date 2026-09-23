@@ -156,12 +156,23 @@ broken.
 | 0 | Complete. |
 | 1 | A row was rejected or a stage raised. Incomplete, and it is this repository's problem. |
 | 2 | A published id would change meaning. **Nothing is written.** |
-| 3 | A stage could not reach its upstream host. Incomplete, and it is *not* this repository's problem — re-run when the host is back. |
+| 3 | A stage could not reach its upstream host, **and nothing else was wrong**. Incomplete, and it is *not* this repository's problem — re-run when the host is back. |
 
 Exit 3 is separated from exit 1 for the same reason `taint_gate.py` separates
 `taint-gate-unavailable` from a finding: *could not check* and *checked and found
 wanting* are different answers, and a build that reports someone else's outage as
 its own defect sends whoever reads it looking for a bug that is not there.
+
+Which is why exit 1 **outranks** exit 3 rather than the other way round. Exit 3
+says something about this repository — *incomplete, but nothing here is wrong* —
+so a defect falsifies it, and a build carrying both reports the defect. Until
+2026-09-23 it reported the outage: an unreachable stage was also counted as a
+defect and was tested first, so a malformed sign-off line or a rejected row
+occurring on a day EBI was down exited 3 under the words "nothing about the
+repository needs fixing". `features-live.yml` answers exit 3 by skipping every
+assertion it has, so that defect went unreported and the job stayed green — the
+same *a gate that cannot go red* failure this exit code was introduced to end,
+reached from the other side.
 
 ### How ids are allocated
 
