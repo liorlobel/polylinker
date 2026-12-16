@@ -2830,3 +2830,95 @@ fn two_processes_render_the_same_molecule_to_the_same_bytes() {
     assert_ne!(round, flat, "the ring and the track came out identical");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--unique` answers half the cloning question; `--absent-from` answers it.
+///
+/// A cloner choosing a site needs an enzyme that cuts the backbone exactly
+/// once AND leaves the insert alone. The second half is a statement about a
+/// different molecule, so no filter over one digest can produce it — which is
+/// why `pl digest --unique` could be right and still not answer it.
+///
+/// The vector below carries one EcoRI site (GAATTC) and one PstI site
+/// (CTGCAG); the insert carries a PstI site and no EcoRI site. So EcoRI
+/// survives `--absent-from` and PstI must not.
+#[test]
+fn digest_can_exclude_enzymes_that_cut_a_second_molecule() {
+    let dir = scratch("absent-from");
+    // 5 bp of filler, EcoRI, filler, PstI, filler — one of each, nothing else.
+    let vector = write(
+        &dir,
+        "vector.gb",
+        &genbank("vector", "aaaaagaattcaaaaactgcagaaaaa", true),
+    );
+    // The insert repeats the PstI site and never spells GAATTC.
+    let insert = write(
+        &dir,
+        "insert.gb",
+        &genbank("insert", "tttttctgcagttttttttttttttt", false),
+    );
+
+    let both = stdout(&run(
+        &dir,
+        &["digest", vector.to_str().unwrap(), "--unique"],
+    ));
+    assert!(
+        both.contains("EcoRI"),
+        "the premise: EcoRI cuts the vector once\n{both}"
+    );
+    assert!(
+        both.contains("PstI"),
+        "the premise: PstI cuts the vector once\n{both}"
+    );
+
+    let filtered = stdout(&run(
+        &dir,
+        &[
+            "digest",
+            vector.to_str().unwrap(),
+            "--unique",
+            "--absent-from",
+            insert.to_str().unwrap(),
+        ],
+    ));
+    assert!(
+        filtered.contains("EcoRI"),
+        "EcoRI does not cut the insert, so it must survive\n{filtered}"
+    );
+    assert!(
+        !filtered.contains("PstI"),
+        "PstI cuts the insert, so it must be gone\n{filtered}"
+    );
+    // And the header says which molecule the claim is against, because
+    // "absent" is meaningless without naming what it is absent from.
+    assert!(
+        filtered.contains("absent from"),
+        "the header must name the other molecule\n{filtered}"
+    );
+}
+
+/// A second molecule with no bases cannot support an absence claim.
+#[test]
+fn digest_refuses_to_call_an_enzyme_absent_from_an_empty_molecule() {
+    let dir = scratch("absent-empty");
+    let vector = write(
+        &dir,
+        "vector.gb",
+        &genbank("vector", "aaaaagaattcaaaaa", true),
+    );
+    let empty = write(&dir, "empty.fa", ">nothing\n");
+    let out = run(
+        &dir,
+        &[
+            "digest",
+            vector.to_str().unwrap(),
+            "--absent-from",
+            empty.to_str().unwrap(),
+        ],
+    );
+    assert!(!out.status.success(), "an empty molecule proves no absence");
+    assert!(
+        stderr(&out).contains("no bases"),
+        "the refusal must say why: {}",
+        stderr(&out)
+    );
+}

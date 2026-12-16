@@ -27,6 +27,7 @@ USAGE:
     pl info    <file>...                 summarise each file
     pl convert <file>... [options]       convert to GenBank or FASTA
     pl digest  <file> [--enzyme NAME]    restriction sites
+               [--unique] [--absent-from F]  what cuts this once and not that
     pl blocks  <file.dna>                anatomy of a SnapGene container
     pl checksum <file>...                SEGUID v2 checksums
     pl export  <file>... [options]       plasmid map as SVG, PDF, EPS or PNG
@@ -1334,7 +1335,11 @@ fn cmd_convert(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_digest(args: &[String]) -> Result<(), String> {
-    let a = parse_args(args, &["enzyme"], &["unique", "non-cutters", "json"])?;
+    let a = parse_args(
+        args,
+        &["enzyme", "absent-from"],
+        &["unique", "non-cutters", "json"],
+    )?;
     a.require_files()?;
     let path = &a.files[0];
     let data = read(path)?;
@@ -1387,6 +1392,56 @@ fn cmd_digest(args: &[String]) -> Result<(), String> {
         results.retain(|d| d.is_non_cutter());
     }
 
+    // THE QUESTION A CLONER ACTUALLY ASKS.
+    //
+    // `--unique` answers "what cuts this once", which is half of it. The other
+    // half is "and leaves my insert alone", and that is a statement about a
+    // SECOND molecule -- so no amount of filtering one digest can produce it,
+    // which is why this tree could report unique cutters and still not answer
+    // the question the Enzymes tab exists to serve.
+    //
+    // `pl digest vector.gb --unique --absent-from insert.gb` is the whole of
+    // it: cuts the backbone exactly once, never touches what is going into it.
+    let mut absent_note = String::new();
+    if let Some(other) = a.get("absent-from") {
+        let other_path = std::path::PathBuf::from(other);
+        let other_data = read(&other_path)?;
+        let (other_mol, _, other_report) =
+            load_with_report(&other_data).map_err(|e| format!("{}: {e}", other_path.display()))?;
+        note_first_record_only(
+            &other_path.display().to_string(),
+            &other_report,
+            "checked for sites",
+        );
+        if other_mol.seq.is_empty() {
+            return Err(format!(
+                "{}: no bases, so nothing can be shown to be absent from it",
+                other_path.display()
+            ));
+        }
+        // An enzyme is kept only when the other molecule has NO site for it.
+        // Computed from a full digest of that molecule rather than from a
+        // motif search, so the topology of the insert is honoured: a site that
+        // only exists across the origin of a circular insert is a site.
+        let in_other = pl_enzymes::digest_all(&other_mol);
+        results.retain(|d| {
+            in_other
+                .iter()
+                .find(|o| o.enzyme.name == d.enzyme.name)
+                .map(|o| o.positions.is_empty())
+                // An enzyme missing from the other digest entirely cannot be
+                // shown to be absent, so it is dropped rather than assumed.
+                // The two digests come from the same table, so this is
+                // unreachable today and is not a licence to change that.
+                .unwrap_or(false)
+        });
+        absent_note = format!(
+            " · absent from {} ({} bp)",
+            title_of(&other_path),
+            other_mol.len()
+        );
+    }
+
     if a.has("json") {
         // Positions are 1-based indices of the base 3' of the nick, matching
         // Biopython's Restriction module so comparison is a plain equality.
@@ -1420,7 +1475,7 @@ fn cmd_digest(args: &[String]) -> Result<(), String> {
     }
 
     println!(
-        "{} -- {} bp {}\n",
+        "{} -- {} bp {}{absent_note}\n",
         title_of(path),
         mol.len(),
         mol.topology.as_str()

@@ -122,6 +122,26 @@ which.
   ends in a stop. `ProteinStats::trailing_stop` and `internal_stops()` keep
   the two apart across all three surfaces.
 
+- **`pl digest --absent-from <file>`: what cuts this once and not that.**
+  `--unique` answers half the question a cloner asks — an enzyme that
+  linearises the backbone cleanly — and the other half, *and leaves my insert
+  alone*, is a statement about a **second molecule**, so no filtering of one
+  digest can produce it. That is why this tree could report unique cutters
+  correctly and still not answer the question the Enzymes tab exists to serve.
+
+  ```
+  pl digest vector.gb --unique --absent-from insert.gb
+  ```
+
+  The other molecule is fully digested rather than motif-searched, so a site
+  that exists only across the origin of a circular insert counts as a site.
+  The header names what the absence is claimed against, because "absent" means
+  nothing without it, and an empty second molecule is refused rather than
+  treated as proof of absence. Checked against Biopython: of the 28 unique
+  cutters in the demo construct, the two it removes for a random 600 bp insert
+  are PvuII and SacII, and Biopython finds exactly one site for each in that
+  insert.
+
 ### Changed
 
 - **The File tab's GC row now says what it is over.** It read `50.4%` beside a
