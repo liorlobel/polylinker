@@ -30,6 +30,7 @@ pl-primer.workspace = true
 pl-sanger.workspace = true
 pl-scan.workspace = true
 pl-thermo.workspace = true
+pl-seqstat.workspace = true
 
 # The updater, reached from exactly one function: `cmd_update` in src/main.rs.
 #

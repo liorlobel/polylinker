@@ -1,0 +1,19 @@
+[package]
+name = "pl-seqstat"
+description = "What a sequence is made of, and what the protein it encodes will weigh."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# `pl-core` and nothing else, like the rest of the correctness layer.
+#
+# It is here for one reason: `codon` groups synonymous codons, and which codons
+# are synonymous is a property of the genetic code rather than of arithmetic.
+# Taking the families from `pl_core::translate::Code` is what makes RSCU correct
+# under all 27 NCBI tables instead of only the standard one -- and this tree
+# offers all 27 and lets a feature override the document's choice, so a codon
+# module that hard-coded table 1 would be wrong on real files in this corpus.
+[dependencies]
+pl-core.workspace = true

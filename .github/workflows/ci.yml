@@ -1387,6 +1387,14 @@ jobs:
       - name: Digest fragments and PCR vs pydna
         run: python reference/python/tests/xcheck_clone.py target/release/pl
 
+      # Masses, pI, GRAVY, instability, extinction and GC content, against the
+      # same Biopython the constants in `crates/pl-seqstat/src/tables.rs` were
+      # generated from. The tables cannot disagree with their source; the
+      # arithmetic over them can, and did -- see
+      # `the_table_keeps_the_precision_it_was_generated_with`.
+      - name: Sequence and protein statistics vs Biopython
+        run: python reference/python/tests/xcheck_seqstat.py target/release/pl
+
       - name: GenBank output is readable by Biopython
         run: |
           python - <<'PY'

@@ -25,6 +25,91 @@ which.
 
 ## [Unreleased]
 
+### Added
+
+- **What a sequence is made of, and what the protein it encodes will weigh.** A
+  new crate, `pl-seqstat`, and a new verb, `pl seqstat`. Four questions this
+  tree could compute the inputs to and never answered:
+
+  - **Protein properties** from any chain of residues: average and
+    monoisotopic mass, isoelectric point, molar extinction at 280 nm both
+    reduced and with cystines, A280 of a 1 g/L solution, GRAVY, the aliphatic
+    index and the instability index. This is the set a cloner needs *after*
+    deciding a reading is real — what the band will run at, and how to
+    quantify the protein once it is purified.
+  - **Composition**: base counts, GC content, third-position GC, and GC skew
+    in windows with a cumulative curve, wrapping the origin on a circular
+    molecule.
+  - **Codon usage**: counts, frequency per thousand, and RSCU, with the
+    synonymous families derived from whichever of the 27 NCBI tables was used
+    rather than assumed to be the standard one. Under table 1 `TGA` is a stop
+    and tryptophan has one codon; under table 4 it is tryptophan and has two,
+    so a module that hard-coded table 1 computes the wrong families on any
+    mitochondrial CDS and the numbers look fine.
+  - **Repeats**: homopolymer runs, direct repeats and inverted repeats, which
+    are the three shapes that make a construct hard to synthesise and hard to
+    keep — slippage, RecA-dependent deletion between direct repeats, and
+    hairpins that stall a polymerase.
+  - **Translation-initiation context**: the Kozak bases around a eukaryotic
+    start codon, classified the coarse way Kozak's own mutagenesis supports,
+    and the best Shine–Dalgarno-like stretch upstream of a bacterial one with
+    its spacing. A classification and a spacing, deliberately **not a
+    predicted expression level** — the measured relationship between either
+    motif and protein yield is real but weak and condition-dependent, and a
+    number would imply a precision that does not exist. A start codon too
+    close to the start of its own record reports its context as *unknown*
+    rather than *weak*, because a CDS annotated from base 1 has a 5′ UTR that
+    is simply not in the file.
+
+  **Every number is reported with what it was computed from.** Three of the
+  four numbers this field gets wrong are wrong the same way, through a
+  denominator that silently excluded something: `(G+C)/length` counts `N`s in
+  the denominator and not the numerator, so masking a region *lowers* the
+  reported GC of a sequence nobody edited; a mass summed over a chain holding
+  an `X` understates it by however many residues were skipped; an instability
+  index over a residue the 1990 survey never measured reads a missing weight
+  as zero and drifts towards "stable". So a GC fraction carries the bases it
+  is over, a mass carries how many residues it could not weigh, and the
+  instability index is `None` rather than optimistic. The fourth, the
+  isoelectric point, lies differently — bisection cannot report a pI outside
+  the pH interval it searches, so a chain that titrates past the edge is
+  reported *at* the edge and says so.
+
+  **CAI is deliberately absent.** It is defined against a reference set of
+  highly expressed genes from a particular organism, and the answer changes
+  with the reference. Shipping one would mean either redistributing a codon
+  usage database — the licensing question this tree already answers "no" to
+  for REBASE — or inventing a reference and not saying which. A CAI printed
+  without naming its reference set cannot be reproduced.
+
+  The constants are **generated, not typed**: `tools/gen-protein-tables.py`
+  reads the residue masses, the Kyte & Doolittle scale, the Guruprasad
+  dipeptide weights and the pK set out of Biopython, which is the same
+  licence-clean source `pl-thermo` already draws its nearest-neighbour
+  parameters from. That matters more than it sounds: the table was emitted
+  with two decimal places at first, which rounded the one entry in four
+  hundred that carries a third — `DIWV['F']['Y']`, 33.601 — to 33.60. That is
+  0.001 per `FY` dipeptide, invisible on a single pair, and a disagreement
+  with Biopython on ten of the 136 generated chains, every one of them
+  aromatic-rich. `the_table_keeps_the_precision_it_was_generated_with` is the
+  guard that noticed.
+
+  `reference/python/tests/xcheck_seqstat.py` drives the binary against
+  Biopython over 185 generated sequences — empty and single-residue chains,
+  poly-D and poly-R whose pI is outside the searchable interval, chains
+  holding `X`, `B`, `Z`, `U` and `O`, all-`N` sequences, and masked sequences
+  where the naive GC is wrong in a way that looks right. It runs in the
+  `oracles` job.
+
+### Changed
+
+- `docs/RELEASING.md` said the version appears in **seventeen** places in
+  `Cargo.toml` and that the grep must print 17. It is one per crate, so adding
+  one made it eighteen. The number is now correct and the comment says that
+  adding a crate changes it, because the grep in step 1 was the only thing
+  standing between that and a release where every crate demanded the old
+  version.
+
 ## [0.13.7] - 2026-09-17
 
 The sequence view, made easier to read: the grid has a size — 13 pt by
