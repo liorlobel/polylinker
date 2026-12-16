@@ -6683,13 +6683,19 @@ fn print_protein(label: &str, residues: &[u8]) {
     let p = pl_seqstat::protein::ProteinStats::of(residues);
     println!("{label}");
     println!("  {:>20}  {} residue(s)", "length", p.length);
-    if p.stops > 0 {
-        // Said first and plainly: if there is a stop inside the reading, every
-        // number under it describes a protein that is not made.
+    if p.internal_stops() > 0 {
+        // Said first and plainly: if there is a stop INSIDE the reading, every
+        // number under it describes a protein that is not made. A trailing
+        // stop is the opposite -- it is the reading being complete -- so the
+        // two are never added together.
         println!(
             "  {:>20}  {} -- the reading is interrupted",
-            "stop codon(s)", p.stops
+            "internal stop(s)",
+            p.internal_stops()
         );
+    }
+    if p.trailing_stop {
+        println!("  {:>20}  yes", "ends in a stop");
     }
     if p.unknown > 0 {
         println!(

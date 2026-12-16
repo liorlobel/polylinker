@@ -102,7 +102,25 @@ which.
   `oracles` job.
 
   Reachable from all three surfaces: `pl seqstat`, the MCP tool
-  `sequence_statistics`, and the editor's File tab.
+  `sequence_statistics`, and the editor.
+
+- **The editor says what a selected CDS weighs.** Choosing a feature with a
+  reading now draws `273 aa · 30.9 kDa · pI 9.46 · A280 0.84 at 1 g/L` beside
+  the *Copy protein* button — where the band will run, where it sits on an IEF
+  strip, and what an A280 means for it. All three were computable from
+  residues that panel already produced, and none of them was anywhere in the
+  program. A protein with no tryptophan, tyrosine or cystine says *no A280*
+  rather than omitting the figure: the absence is the thing to know before
+  reaching for a spectrophotometer.
+
+  It reports **internal** stops, never a trailing one. That distinction was
+  found by looking at the output rather than by reasoning about it: the line
+  drew `14 internal stop(s)` for a demo feature whose reading genuinely has
+  fourteen — Biopython agrees, the file's CDSs are a rendering fixture and
+  encode nothing — and the same code would have drawn `1 internal stop(s)`
+  under every correctly annotated CDS in existence, because a complete CDS
+  ends in a stop. `ProteinStats::trailing_stop` and `internal_stops()` keep
+  the two apart across all three surfaces.
 
 ### Changed
 

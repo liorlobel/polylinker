@@ -686,12 +686,15 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
             if !residues.is_empty() {
                 let p = pl_seqstat::protein::ProteinStats::of(residues.as_bytes());
                 let mut l = vec![format!("{} residue(s)", p.length)];
-                if p.stops > 0 {
+                if p.internal_stops() > 0 {
                     l.push(format!(
-                        "{} stop codon(s) -- the reading is interrupted, so everything \
-                         below describes a protein that is not made",
-                        p.stops
+                        "{} INTERNAL stop codon(s) -- the reading is interrupted, so \
+                         everything below describes a protein that is not made",
+                        p.internal_stops()
                     ));
+                }
+                if p.trailing_stop {
+                    l.push("Ends in a stop codon, as a complete CDS should.".to_string());
                 }
                 let mass = |m: &pl_seqstat::protein::Mass, what: &str| {
                     if m.complete() {

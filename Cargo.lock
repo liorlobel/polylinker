@@ -2495,6 +2495,7 @@ dependencies = [
  "pl-primer",
  "pl-sanger",
  "pl-scan",
+ "pl-seqstat",
  "pl-thermo",
  "pl-update",
  "rfd",

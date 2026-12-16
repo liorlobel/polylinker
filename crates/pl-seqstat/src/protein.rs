@@ -110,12 +110,21 @@ pub struct Mean {
 pub struct ProteinStats {
     /// Letters examined: alphabetic, stops and whitespace excluded.
     pub length: usize,
-    /// How many `*` were seen.
+    /// How many `*` were seen, wherever they were.
     ///
     /// Reported rather than skipped. A stop in the middle of a reading means
     /// the annotation is wrong or an insert is out of frame, and every number
     /// below it describes a protein that is not made.
     pub stops: usize,
+    /// The reading ends in a stop, which is what a complete CDS should do.
+    ///
+    /// Kept apart from [`stops`](Self::stops) because the two mean opposite
+    /// things: a trailing stop is the sequence being right, and any other stop
+    /// is the sequence being wrong. A caller that prints `stops` as "internal
+    /// stops" says "1 internal stop" about every correctly annotated CDS in
+    /// existence -- which is alarming, false, and exactly what this field is
+    /// here to prevent. Use [`internal_stops`](Self::internal_stops).
+    pub trailing_stop: bool,
     /// Letters that are not one of the 22 with a measured mass.
     pub unknown: usize,
     /// Count per letter, indexed by `letter - b'A'`.
@@ -244,15 +253,22 @@ impl ProteinStats {
         let mut length = 0usize;
         let mut stops = 0usize;
         let (mut first, mut last) = (None, None);
+        // The last `*` or residue seen, whichever came later, so that a
+        // trailing stop can be told from one in the middle. Trailing
+        // whitespace must not hide it, which is why this tracks the last
+        // MEANINGFUL byte rather than looking at `residues.last()`.
+        let mut ends_in_stop = false;
 
         for &b in residues {
             if b == b'*' {
                 stops += 1;
+                ends_in_stop = true;
                 continue;
             }
             let Some(i) = idx(b) else { continue };
             counts[i] += 1;
             length += 1;
+            ends_in_stop = false;
             let up = b.to_ascii_uppercase();
             if first.is_none() {
                 first = Some(up);
@@ -332,6 +348,7 @@ impl ProteinStats {
         Self {
             length,
             stops,
+            trailing_stop: ends_in_stop,
             unknown: unknown_count(&counts),
             counts,
             average,
@@ -342,6 +359,16 @@ impl ProteinStats {
             instability,
             pi,
         }
+    }
+
+    /// Stops with more reading after them.
+    ///
+    /// This is the number that means something is wrong. A CDS ending in a
+    /// stop is a CDS written correctly; a stop anywhere else means the frame
+    /// is off, the strand is wrong, or the annotation does not describe a
+    /// protein at all.
+    pub fn internal_stops(&self) -> usize {
+        self.stops - usize::from(self.trailing_stop)
     }
 
     /// Residues per letter that actually occur, as `(letter, count)`, in
@@ -497,6 +524,43 @@ mod tests {
         assert_eq!(p.stops, 1);
         assert_eq!(p.length, 4);
         assert!(p.average.complete());
+    }
+
+    /// A CDS ending in a stop is a CDS written correctly, and must not be
+    /// reported as having an internal stop.
+    ///
+    /// Found by looking at real output: the editor drew "14 internal stop(s)"
+    /// for a feature whose reading genuinely has fourteen, which was right --
+    /// and would have drawn "1 internal stop(s)" for every correctly annotated
+    /// CDS in existence, which is not.
+    #[test]
+    fn a_trailing_stop_is_not_an_internal_one() {
+        let good = stats("MKVG*");
+        assert_eq!(good.stops, 1);
+        assert!(good.trailing_stop);
+        assert_eq!(good.internal_stops(), 0, "this is a well-formed CDS");
+
+        let broken = stats("MK*VG");
+        assert_eq!(broken.stops, 1);
+        assert!(!broken.trailing_stop);
+        assert_eq!(broken.internal_stops(), 1);
+
+        let both = stats("MK*VG*");
+        assert_eq!(both.stops, 2);
+        assert!(both.trailing_stop);
+        assert_eq!(both.internal_stops(), 1);
+
+        let none = stats("MKVG");
+        assert!(!none.trailing_stop);
+        assert_eq!(none.internal_stops(), 0);
+    }
+
+    /// Trailing whitespace must not hide the stop it follows -- a FASTA block
+    /// ends in a newline and the reading is still complete.
+    #[test]
+    fn whitespace_after_a_stop_does_not_hide_it() {
+        assert!(stats("MKVG*\n").trailing_stop);
+        assert!(stats("MKVG*   ").trailing_stop);
     }
 
     #[test]

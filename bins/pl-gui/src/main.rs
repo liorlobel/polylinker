@@ -8947,6 +8947,88 @@ impl App {
                 ui.ctx().copy_text(s);
             }
         }
+
+        // WHAT THE SELECTED CDS WEIGHS, beside the button that copies it.
+        //
+        // The three numbers a cloner needs the moment they have a reading:
+        // where the band will run, where it sits on an IEF strip, and what an
+        // A280 means for it. All three were computable from the residues this
+        // panel already produces and none of them was anywhere in the program.
+        //
+        // Drawn only when a protein is actually there, and from the FEATURE's
+        // reading -- its own `/transl_table`, `/codon_start` and strand -- for
+        // the same reason the button above uses it rather than the selection's.
+        // ALWAYS ONE LINE, selected or not.
+        //
+        // Drawing this only when a protein was there made the row height of
+        // the panel depend on the selection, so clicking a feature shifted the
+        // whole list 22 pt down and the rows moved out from under the cursor.
+        // `the_features_list_stops_scrolling_and_lets_the_user_scroll_back`
+        // caught it by comparing the list's resting position before a click
+        // and after scrolling back, which is exactly the symptom a user feels.
+        //
+        // Reserving the line costs nothing and buys discoverability: the empty
+        // state is where a user finds out these numbers exist at all.
+        let mut summary: Option<String> = None;
+        if protein_here {
+            if let Some(path) = self.selected.and_then(|i| self.feature_protein_path(i)) {
+                if let Some(prot) = self.protein_of(&path) {
+                    if !prot.residues.is_empty() {
+                        let st = pl_seqstat::protein::ProteinStats::of(prot.residues.as_bytes());
+                        let mut bits = vec![format!("{} aa", fmt_int(st.length as u64))];
+                        // Kilodaltons, because that is the unit a gel is read
+                        // in; the lower-bound case says so rather than
+                        // rounding an incomplete sum into a confident number.
+                        if st.average.daltons > 0.0 {
+                            bits.push(if st.average.complete() {
+                                format!("{:.1} kDa", st.average.daltons / 1000.0)
+                            } else {
+                                format!("at least {:.1} kDa", st.average.daltons / 1000.0)
+                            });
+                        }
+                        if let Some(pi) = st.pi {
+                            bits.push(if pi.at_bound {
+                                format!("pI beyond {:.1}", pi.ph)
+                            } else {
+                                format!("pI {:.2}", pi.ph)
+                            });
+                        }
+                        // A280 or the reason there is none. A protein with no
+                        // W, Y or cystine cannot be quantified this way, and
+                        // saying so is more useful than omitting the figure --
+                        // the absence is the thing the user needs to know
+                        // before reaching for a spectrophotometer.
+                        match st.extinction.a280(&st.average, false) {
+                            Some(a) => bits.push(format!("A280 {a:.2} at 1 g/L")),
+                            None => bits.push("no A280 (no W, Y or cystine)".into()),
+                        }
+                        // INTERNAL stops, not every stop. A CDS ending in a
+                        // stop is a CDS written correctly, and counting that
+                        // one would put "1 internal stop" under every properly
+                        // annotated feature in the program.
+                        if st.internal_stops() > 0 {
+                            bits.push(format!("{} internal stop(s)", st.internal_stops()));
+                        }
+                        summary = Some(bits.join("  ·  "));
+                    }
+                }
+            }
+        }
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(
+                summary
+                    .clone()
+                    .unwrap_or_else(|| "select a CDS to see what its protein weighs".to_string()),
+            )
+            .color(pal(ui).muted)
+            .size(11.0),
+        )
+        .on_hover_text(
+            "Average mass, isoelectric point and the absorbance of a 1 g/L solution at \
+             280 nm, from this feature's own reading. `pl seqstat --protein` reports these \
+             and more, including GRAVY and the instability index.",
+        );
         let needle = self.filter.to_lowercase();
         // Bound once, so the count beside the box and the rows below cannot
         // disagree — and through `filter_matches`, so neither can the row loop
