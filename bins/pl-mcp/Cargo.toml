@@ -20,3 +20,4 @@ pl-enzymes.workspace = true
 pl-features.workspace = true
 pl-fileio.workspace = true
 pl-thermo.workspace = true
+pl-seqstat.workspace = true

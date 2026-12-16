@@ -129,6 +129,40 @@ impl CodonUsage {
         }
     }
 
+    /// Count several coding sequences, each in its own frame, and sum them.
+    ///
+    /// # Why this is not `of(&parts.concat(), code)`
+    ///
+    /// Because concatenation moves the frame. A CDS whose length is not a
+    /// multiple of three -- which is common, since an annotation may or may not
+    /// include the stop codon, and some are simply off by one -- leaves a
+    /// trailing base that shifts every CDS after it in the joined sequence. The
+    /// codons counted for those are then real triplets read in the wrong frame,
+    /// which is the failure mode that produces a plausible table of nonsense.
+    ///
+    /// Counting each part separately also makes `trailing_bases` mean what it
+    /// says: the number of bases left over across all of them, which is a count
+    /// of suspect annotations rather than an artefact of the join order.
+    pub fn of_parts<T: AsRef<[u8]>>(parts: &[T], code: Code) -> Self {
+        let mut total = Self {
+            table: code.id,
+            counted: 0,
+            untranslatable: 0,
+            trailing_bases: 0,
+            counts: [0u64; 64],
+        };
+        for part in parts {
+            let u = Self::of(part.as_ref(), code);
+            total.counted += u.counted;
+            total.untranslatable += u.untranslatable;
+            total.trailing_bases += u.trailing_bases;
+            for (a, b) in total.counts.iter_mut().zip(u.counts.iter()) {
+                *a += *b;
+            }
+        }
+        total
+    }
+
     /// Count for one NCBI codon index.
     pub fn count(&self, i: usize) -> u64 {
         self.counts.get(i).copied().unwrap_or(0)
@@ -327,6 +361,32 @@ mod tests {
         assert_eq!(r4[codon_index(b"TGG").unwrap()].family, 2, "W has two");
         // And the same sequence is even usage under 4 and not under 1.
         assert_eq!(r4[codon_index(b"TGG").unwrap()].rscu, Some(1.0));
+    }
+
+    /// The reason `of_parts` exists: joining shifts the frame.
+    #[test]
+    fn counting_parts_separately_is_not_counting_them_joined() {
+        // Four bases, so the second part starts one base out in a join.
+        let parts: Vec<&[u8]> = vec![b"ATGA", b"GGTGGTGGT"];
+        let apart = CodonUsage::of_parts(&parts, standard());
+        let joined = CodonUsage::of(b"ATGAGGTGGTGGT", standard());
+
+        // Counted separately, the second part is three clean glycines.
+        assert_eq!(apart.count(codon_index(b"GGT").unwrap()), 3);
+        // Joined, the leftover `A` shifts it and the glycines vanish into
+        // AGG/TGG/TGG - real codons, wrong frame, plausible table.
+        assert_eq!(joined.count(codon_index(b"GGT").unwrap()), 0);
+        assert_ne!(apart.counts, joined.counts);
+
+        // And the leftover is reported rather than absorbed by the join.
+        assert_eq!(apart.trailing_bases, 1);
+        assert_eq!(joined.trailing_bases, 1, "13 bases is four codons and one");
+    }
+
+    #[test]
+    fn of_parts_over_nothing_counts_nothing() {
+        let empty: Vec<&[u8]> = vec![];
+        assert_eq!(CodonUsage::of_parts(&empty, standard()).counted, 0);
     }
 
     #[test]

@@ -14239,9 +14239,38 @@ impl App {
                     // The source did not record it, so neither do we.
                     None => row("strands", "not recorded".into()),
                 }
-                match m.gc_percent() {
+                // ONE `composition()` FOR THE THREE ROWS THAT NEED IT.
+                //
+                // `gc_percent()` computes a whole composition of its own, and
+                // the `ambiguous` row below computed a second -- two O(n) passes
+                // per frame over a sequence that can be 4.64 Mb. The GC row also
+                // needs the denominator from this one, so sharing it is both
+                // cheaper and the only way to print the two consistently.
+                let comp = m.composition();
+                let known = comp.a + comp.c + comp.g + comp.t;
+                match comp.gc_percent() {
+                    // THE DENOMINATOR, whenever it is not the whole molecule.
+                    //
+                    // This read `50.4%` and nothing else. That number is G+C
+                    // over the bases whose identity is KNOWN -- which is the
+                    // right denominator, and is what `Composition::gc_percent`
+                    // has always used -- but a reader seeing it beside a
+                    // `length` row of 3,180 bp reasonably assumes it is over
+                    // 3,180. On a masked or draft sequence it is not, and the
+                    // difference runs one way: masking lowers nothing here,
+                    // while the naive reading of the same figure would say the
+                    // sequence had become AT-rich. Saying what it is over costs
+                    // a clause and removes the guess.
+                    Some(gc) if known < m.span() => row(
+                        "GC",
+                        format!(
+                            "{gc:.1}%  over {} of {} bases",
+                            fmt_int(known),
+                            fmt_int(m.span())
+                        ),
+                    ),
                     Some(gc) => row("GC", format!("{gc:.1}%")),
-                    None => row("GC", "n/a".into()),
+                    None => row("GC", "no base of known identity".into()),
                 }
                 let lower = m.seq.iter().filter(|b| b.is_ascii_lowercase()).count();
                 if lower > 0 {
@@ -14250,9 +14279,8 @@ impl App {
                         format!("{} bases (masked or low-confidence)", fmt_int(lower as u64)),
                     );
                 }
-                let amb = m.composition().other;
-                if amb > 0 {
-                    row("ambiguous", format!("{} outside ACGT", fmt_int(amb)));
+                if comp.other > 0 {
+                    row("ambiguous", format!("{} outside ACGT", fmt_int(comp.other)));
                 }
                 row("features", fmt_int(m.features.len() as u64));
                 if !m.primers.is_empty() {

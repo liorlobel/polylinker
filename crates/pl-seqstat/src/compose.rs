@@ -4,6 +4,20 @@
 //! counting; the care is entirely in the denominators.
 
 /// What a sequence is made of, by letter.
+///
+/// # There is another `Composition`, and this is not a fork of it
+///
+/// [`pl_core::iupac::Composition`] counts `a`, `c`, `g`, `t` and `other`, and
+/// its `gc_percent` **already divides by the unambiguous bases** rather than by
+/// the length -- so the defect this module's header warns about is one the rest
+/// of this tree does not have. The two must therefore agree, and
+/// `agrees_with_pl_core_on_gc` holds them to it over generated sequences.
+///
+/// This one exists because three things here need more than five counters:
+/// [`gc3`] needs per-letter counts at third positions, the report needs to tell
+/// an `N` (a base whose identity is unknown) from an `X` (not a base at all),
+/// which `other` lumps together, and [`Gc`] carries the denominator with it so
+/// that a caller cannot print the fraction alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Composition {
     /// Letters examined. Whitespace, digits and punctuation are not letters.
@@ -287,6 +301,47 @@ mod tests {
         assert_eq!(masked.excluded, 4);
         // And the naive number, which this refuses to report, would be 0.5 --
         // identical to the unmasked sequence and wrong about both.
+    }
+
+    /// Two types counting the same thing must not drift apart.
+    ///
+    /// `pl_core::iupac::Composition::gc_percent` divides by the unambiguous
+    /// bases exactly as this does. Nothing but a test keeps that true: the two
+    /// live in different crates, and a change to either that "fixed" the
+    /// denominator would be invisible from the other side.
+    #[test]
+    fn agrees_with_pl_core_on_gc() {
+        // Deterministic, and biased at the shapes where a denominator shows:
+        // all-known, all-unknown, masked, and mixed.
+        let cases: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"A".to_vec(),
+            b"GCGCATAT".to_vec(),
+            b"GCGCNNNN".to_vec(),
+            b"NNNN".to_vec(),
+            b"ACGURYKMBVDHSWN".to_vec(),
+            b"acgtACGT".to_vec(),
+            b"XXXX".to_vec(),
+            b"ACGTXXXXNNNN".to_vec(),
+        ];
+        for seq in cases {
+            let mine = Composition::of(&seq).gc();
+            let theirs = pl_core::iupac::Composition::of(&seq).gc_percent();
+            match (mine, theirs) {
+                (Some(a), Some(b)) => assert!(
+                    (a.percent() - b).abs() < 1e-12,
+                    "{:?}: {} vs {}",
+                    String::from_utf8_lossy(&seq),
+                    a.percent(),
+                    b
+                ),
+                (None, None) => {}
+                (m, t) => panic!(
+                    "{:?}: one refused and the other did not -- {m:?} vs {t:?}",
+                    String::from_utf8_lossy(&seq)
+                ),
+            }
+        }
     }
 
     #[test]

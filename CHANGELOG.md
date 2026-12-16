@@ -101,7 +101,33 @@ which.
   where the naive GC is wrong in a way that looks right. It runs in the
   `oracles` job.
 
+  Reachable from all three surfaces: `pl seqstat`, the MCP tool
+  `sequence_statistics`, and the editor's File tab.
+
 ### Changed
+
+- **The File tab's GC row now says what it is over.** It read `50.4%` beside a
+  `length` row, and a reader reasonably assumes that is a percentage of the
+  length. It is not — `Composition::gc_percent` has always divided by the
+  bases whose identity is *known*, which is the right denominator — but on a
+  masked or draft sequence the two differ and nothing said so. A 400 bp
+  sequence with a 100 bp masked block now reads `49.0%  over 300 of 400
+  bases`. The denominator appears only when it differs from the length, so
+  ordinary molecules are unchanged. The same pass removed a second O(n)
+  composition scan per frame: `gc_percent()` built one and the `ambiguous` row
+  built another, over a sequence that can be 4.64 Mb.
+
+- **Codon usage and GC3 are computed over CDS features, not over raw bases.**
+  First written to read the whole molecule from base 1 in frame 0, which on a
+  3,180 bp plasmid treats promoters, an origin and two CDSs in different
+  frames as one reading and reports a codon table for a frame that encodes
+  nothing. It was not a harmless default: over raw bases the demo construct
+  reported `GGA` as strongly avoided at RSCU 0.46, and over its actual CDSs no
+  codon is strongly avoided at all. Each CDS is now counted in its own frame
+  and the counts summed — joining them first would let one ragged annotation
+  shift the frame of every CDS after it, which is the failure that produces a
+  plausible table of nonsense. A molecule with no CDS annotation is told so
+  rather than given the frame-0 answer.
 
 - `docs/RELEASING.md` said the version appears in **seventeen** places in
   `Cargo.toml` and that the grep must print 17. It is one per crate, so adding

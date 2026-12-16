@@ -6144,7 +6144,7 @@ fn cmd_seqstat(args: &[String]) -> Result<(), String> {
         if a.has("initiation") {
             print_initiation(&name, &mol);
         } else if a.has("codon") {
-            print_codon(&name, seq, code);
+            print_codon_of_molecule(&name, &mol, code);
         } else if a.has("repeats") {
             print_repeats(&name, seq, min_repeat, min_run);
         } else if a.has("json") {
@@ -6254,10 +6254,108 @@ fn print_initiation(label: &str, mol: &pl_core::Molecule) {
     println!();
 }
 
+/// Codon usage over a file's CDS features, not over its bases.
+///
+/// # Why this is not `print_codon(&mol.seq)`
+///
+/// It was, and the number was meaningless. Reading a whole plasmid from base 1
+/// in frame 0 treats promoters, an origin and every intergenic base as codons,
+/// and reports a codon table and a GC3 for a frame that encodes nothing. A
+/// plasmid is not a coding sequence; its CDSs are.
+///
+/// So the bases come from the annotated CDS features, reverse-complemented
+/// where the feature is on the other strand -- a reverse-strand CDS read
+/// forwards gives 64 wrong codons that all look like codons. A molecule with
+/// no CDS annotation gets told so, rather than given the frame-0 answer.
+fn print_codon_of_molecule(label: &str, mol: &pl_core::Molecule, code: pl_core::translate::Code) {
+    let circular = mol.topology.is_circular();
+    // One entry per CDS, each counted in its own frame -- see
+    // `CodonUsage::of_parts` for why joining them would be wrong.
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut used = 0usize;
+    let mut unusable = 0usize;
+    for f in &mol.features {
+        if !f.kind.eq_ignore_ascii_case("CDS") {
+            continue;
+        }
+        let Some((start, end)) = f.extent(mol.span(), circular) else {
+            unusable += 1;
+            continue;
+        };
+        let Some(sub) = mol.subseq(start, end) else {
+            unusable += 1;
+            continue;
+        };
+        used += 1;
+        parts.push(if f.strand.is_reverse() {
+            pl_core::reverse_complement(&sub)
+        } else {
+            sub
+        });
+    }
+
+    if used == 0 {
+        println!("{label}");
+        println!(
+            "  no CDS feature, so there is no frame to count codons in.{}",
+            if unusable > 0 {
+                format!(" {unusable} CDS(s) had coordinates this could not read.")
+            } else {
+                String::new()
+            }
+        );
+        println!("  (`--seq <SEQUENCE> --codon` counts a sequence you supply in frame.)");
+        println!();
+        return;
+    }
+
+    println!("{label}");
+    let total_bp: usize = parts.iter().map(|p| p.len()).sum();
+    println!(
+        "  over {used} CDS feature(s), {total_bp} bp{}",
+        if unusable > 0 {
+            format!(" ({unusable} skipped: coordinates this could not read)")
+        } else {
+            String::new()
+        }
+    );
+    // GC3 the same way: per CDS, then summed, so a ragged annotation cannot
+    // shift the third positions of the CDS that follows it.
+    let mut third_gc = 0u64;
+    let mut third_n = 0u64;
+    for part in &parts {
+        if let Some(g3) = pl_seqstat::compose::gc3(part, true) {
+            third_gc += (g3.fraction * g3.over as f64).round() as u64;
+            third_n += g3.over;
+        }
+    }
+    if third_n > 0 {
+        println!(
+            "  GC3 {:.2}% over {third_n} third position(s)",
+            100.0 * third_gc as f64 / third_n as f64
+        );
+    }
+    print_codon_counted(
+        "",
+        pl_seqstat::codon::CodonUsage::of_parts(&parts, code),
+        code,
+    );
+}
+
 /// The codon-usage table, for a person.
 fn print_codon(label: &str, seq: &[u8], code: pl_core::translate::Code) {
-    let u = pl_seqstat::codon::CodonUsage::of(seq, code);
-    println!("{label}");
+    print_codon_counted(label, pl_seqstat::codon::CodonUsage::of(seq, code), code)
+}
+
+/// The same table, from a usage that has already been counted.
+fn print_codon_counted(
+    label: &str,
+    u: pl_seqstat::codon::CodonUsage,
+    code: pl_core::translate::Code,
+) {
+    if !label.is_empty() {
+        println!("{label}");
+    }
     println!("  table {} -- {}", code.id, code.name());
     println!("  {} codon(s) counted", u.counted);
     if u.untranslatable > 0 {
@@ -6534,14 +6632,15 @@ fn print_composition(label: &str, seq: &[u8], window: usize, step: usize, circul
         }
         None => println!("  {:>12}  no base of known identity", "GC"),
     }
-    if let Some(g3) = compose::gc3(seq, true) {
-        println!(
-            "  {:>12}  {:8.2}%  over {} third position(s)",
-            "GC3",
-            g3.percent(),
-            g3.over
-        );
-    }
+    // NO GC3 HERE, and the absence is the point.
+    //
+    // Third-position GC is the composition signal that synonymous choice can
+    // move, so it only means anything over bases that are read as codons. This
+    // printed it for any sequence, computed from base 1 in frame 0 -- on a
+    // 3,180 bp plasmid that is 1,060 "third positions" spread across promoters,
+    // an origin and two CDSs in different frames, and the 50.47% it reported
+    // was arithmetic over nothing. `--codon` reads the CDS features and reports
+    // GC3 beside the codon table, where it has a frame behind it.
 
     if window > 0 {
         let w = compose::skew(seq, window, step, circular);
