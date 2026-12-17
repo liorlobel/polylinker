@@ -23,3 +23,5 @@ pl-thermo.workspace = true
 pl-sanger.workspace = true
 pl-mutate.workspace = true
 pl-seqstat.workspace = true
+pl-design.workspace = true
+pl-abif.workspace = true

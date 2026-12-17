@@ -25,6 +25,41 @@ which.
 
 ## [Unreleased]
 
+### Added
+
+- **The MCP server designs primers and verifies clones.** `design_primers`
+  picks a PCR pair for a region — footprint Tm per primer, amplicon length, an
+  annealing temperature per polymerase, and an off-target scan of the template —
+  and `verify_clone` aligns Sanger reads (`.ab1`, or bases given in the call) to
+  a reference and reports strand, coverage, identity, every difference with its
+  Phred score, and what each one does to the annotated protein. Twelve tools
+  now, from ten. Both refuse rather than guess: a region off the end of the
+  template comes back as the coordinate and the length available, not as a
+  design that found nothing, and an enzyme the shipped table does not hold is
+  refused before anything is designed rather than silently leaving the tail off
+  a primer that then gets ordered.
+
+### Fixed
+
+- **A sequencing search that was *declined* is no longer reported as a clone
+  that does not match.** `pl_sanger::compare` collapses three outcomes into
+  `None`, and one of them — the reference being too large for the exhaustive
+  alignment fallback inside the traceback budget — means nothing was ruled out.
+  `verify_clone` keeps the reason and quotes it, so "we did not look" and "we
+  looked and found nothing" stay apart. The same correction applies to the
+  closing tally, which had borrowed one reason's wording for all three.
+- **`quality_absence` and `confidence_note` moved into `pl-sanger`.** The two
+  sentences that separate *this file never had quality values* from *this
+  file's quality values could not be read* were the CLI's, kept in step with
+  the GUI's copy by hand. A third surface is a third place for them to drift,
+  so they now live with the measurement.
+- **The MCP server has one filesystem door again.** Reading a chromatogram
+  needed bytes rather than a `Molecule`, and the obvious `std::fs::read` would
+  have been a second entrance with none of `load`'s checks on it — the tool
+  taking the least structured input getting the weakest guard. Both callers go
+  through `read_bytes`, which still refuses a non-regular file and still caps
+  what it reads.
+
 ## [0.16.1] - 2026-12-17
 
 **This release does not change the program.** Nothing in it alters a number
