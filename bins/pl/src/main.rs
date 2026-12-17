@@ -27,7 +27,8 @@ USAGE:
     pl info    <file>...                 summarise each file
     pl convert <file>... [options]       convert to GenBank or FASTA
     pl digest  <file> [--enzyme NAME]    restriction sites
-               [--unique] [--absent-from F]  what cuts this once and not that
+               [--unique]                what cuts this once
+               [--absent-from <file>]    and not that one
     pl blocks  <file.dna>                anatomy of a SnapGene container
     pl checksum <file>...                SEGUID v2 checksums
     pl export  <file>... [options]       plasmid map as SVG, PDF, EPS or PNG
@@ -40,7 +41,9 @@ USAGE:
     pl trace   <file.ab1>... [--svg F]   read or draw a Sanger chromatogram
     pl orfs    <file> [--table N]        open reading frames, six frames
     pl sanger  <read>... --ref <file>    did the clone work?
-    pl diff    <reference> <query>        what changed between two molecules
+    pl diff    <reference> <query>       what changed between two molecules
+    pl mutate  <file> --residue N        how to make a protein change
+               --to A | --silent         the residue wanted, or a recoding
     pl annotate <file>...                find known features in a plasmid
     pl seqstat <file>... [--protein]     composition, and what the CDSs weigh
                [--codon] [--repeats]     codon usage; repeats and homopolymers
@@ -285,9 +288,9 @@ UPDATE OPTIONS:
 GLOBAL:
     --json                       machine-readable output. Taken by info, digest,
                                  find-motif, find, library, tm, goldengate,
-                                 sanger, diff, orfs, primers, design, trace
-                                 and seqstat; every other verb refuses it as an
-                                 unknown option
+                                 sanger, diff, mutate, orfs, primers, design,
+                                 trace and seqstat; every other verb refuses it
+                                 as an unknown option
 
 Formats are detected from content, never from the file extension.
 ";
@@ -342,6 +345,7 @@ fn main() -> ExitCode {
         "orfs" => cmd_orfs(rest),
         "sanger" => cmd_sanger(rest),
         "diff" => cmd_diff(rest),
+        "mutate" => cmd_mutate(rest),
         "annotate" => cmd_annotate(rest),
         "seqstat" => cmd_seqstat(rest),
         "gel" => cmd_gel(rest),
@@ -6581,12 +6585,37 @@ fn print_initiation(label: &str, mol: &pl_core::Molecule) {
     let seq = &mol.seq[..];
     let mut seen = 0usize;
     let mut skipped = 0usize;
+    let mut truncated = 0usize;
     for f in &mol.features {
         if !f.kind.eq_ignore_ascii_case("CDS") {
             continue;
         }
         if f.strand.is_reverse() {
             skipped += 1;
+            continue;
+        }
+        // A `/codon_start` of 2 or 3 says the first codon of the protein
+        // begins inside the annotated region, which is how a file states that
+        // the CDS's 5' end was cut off. There is then no start codon here and
+        // no initiation site to read a context for: the real one is outside
+        // the record. Reporting `f.start()`'s context anyway would print six
+        // plausible upstream bases and a Kozak verdict for a site that does
+        // not exist, which is worse than printing nothing -- so it is said,
+        // the same way the reverse-strand skip is said.
+        // A `/codon_start` of 2 or 3 says the first codon of the protein
+        // begins inside the annotated region, which is how a file states that
+        // the CDS's 5' end was cut off. There is then no start codon here and
+        // no initiation site to read a context for: the real one is outside
+        // the record. Reporting `f.start()`'s context anyway would print six
+        // plausible upstream bases and a Kozak verdict for a site that does
+        // not exist, which is worse than printing nothing -- so it is said,
+        // the same way the reverse-strand skip is said.
+        if matches!(
+            f.qualifier("codon_start")
+                .and_then(|v| v.trim().parse::<u8>().ok()),
+            Some(2) | Some(3)
+        ) {
+            truncated += 1;
             continue;
         }
         // `start()` is 1-based in this tree; the modules take a 0-based offset.
@@ -6653,13 +6682,20 @@ fn print_initiation(label: &str, mol: &pl_core::Molecule) {
             ),
         }
     }
-    if seen == 0 && skipped == 0 {
+    if seen == 0 && skipped == 0 && truncated == 0 {
         println!("  no CDS feature to read a context for");
     }
     if skipped > 0 {
         println!();
         println!(
             "  {skipped} reverse-strand CDS(s) not examined -- their upstream is on the other strand"
+        );
+    }
+    if truncated > 0 {
+        println!();
+        println!(
+            "  {truncated} CDS(s) not examined -- /codon_start says the 5' end is cut off, so \
+             the start codon is not in this record"
         );
     }
     println!();
@@ -6676,34 +6712,20 @@ fn print_initiation(label: &str, mol: &pl_core::Molecule) {
 ///
 /// So the bases come from the annotated CDS features, reverse-complemented
 /// where the feature is on the other strand -- a reverse-strand CDS read
-/// forwards gives 64 wrong codons that all look like codons. A molecule with
-/// no CDS annotation gets told so, rather than given the frame-0 answer.
+/// forwards gives 64 wrong codons that all look like codons -- and trimmed by
+/// each feature's own `/codon_start`, which is the frame the file states and
+/// was being ignored here: a truncated marker annotated `/codon_start=2` had
+/// every one of its codons counted one base out. A molecule with no CDS
+/// annotation gets told so, rather than given the frame-0 answer.
 fn print_codon_of_molecule(label: &str, mol: &pl_core::Molecule, code: pl_core::translate::Code) {
-    let circular = mol.topology.is_circular();
     // One entry per CDS, each counted in its own frame -- see
-    // `CodonUsage::of_parts` for why joining them would be wrong.
-    let mut parts: Vec<Vec<u8>> = Vec::new();
-    let mut used = 0usize;
-    let mut unusable = 0usize;
-    for f in &mol.features {
-        if !f.kind.eq_ignore_ascii_case("CDS") {
-            continue;
-        }
-        let Some((start, end)) = f.extent(mol.span(), circular) else {
-            unusable += 1;
-            continue;
-        };
-        let Some(sub) = mol.subseq(start, end) else {
-            unusable += 1;
-            continue;
-        };
-        used += 1;
-        parts.push(if f.strand.is_reverse() {
-            pl_core::reverse_complement(&sub)
-        } else {
-            sub
-        });
-    }
+    // `CodonUsage::of_parts` for why joining them would be wrong, and
+    // `coding_parts` for why the extraction is not open-coded here: this
+    // loop was, and it read `/codon_start` nowhere, so a CDS the file says
+    // starts at base 2 of its region was counted from base 1 -- every codon
+    // of it one base out of frame.
+    let (parts, unusable) = pl_sanger::consequence::coding_parts(mol);
+    let used = parts.len();
 
     if used == 0 {
         println!("{label}");
@@ -7377,6 +7399,364 @@ fn today() -> (u32, usize, i32) {
     (d, (m - 1) as usize, y as i32)
 }
 
+/// `pl mutate` -- which DNA change makes the protein change you asked for.
+///
+/// The inverse of `pl diff`, and the reason it is a separate verb rather than a
+/// flag: `diff` is told a change and reports an effect, this is told an effect
+/// and reports the changes. Nothing is written. The output is a list of
+/// candidate codons with what each costs, and the screen a digest can read, so
+/// the decision stays with whoever is holding the plasmid.
+fn cmd_mutate(args: &[String]) -> Result<(), String> {
+    let a = parse_args(
+        args,
+        &["cds", "residue", "to", "table", "window", "max"],
+        &["silent", "no-screen", "json"],
+    )?;
+    if a.files.len() != 1 {
+        return Err("give one file: pl mutate <file> --cds NAME --residue N --to A".into());
+    }
+    let table: u8 = match a.get("table") {
+        Some(v) => v.parse().map_err(|e| format!("--table: {e}"))?,
+        None => 11,
+    };
+    let fallback = pl_core::translate::table(table)
+        .ok_or_else(|| format!("--table {table}: not an NCBI genetic code"))?;
+    let residue: u64 = a
+        .get("residue")
+        .ok_or("--residue N: which residue to change")?
+        .parse()
+        .map_err(|e| format!("--residue: {e}"))?;
+    // `--silent` and `--to` are the same request spelled two ways -- keep the
+    // residue that is there -- so taking both is an instruction with two
+    // answers, and guessing which was meant is how a plan for the wrong change
+    // gets ordered.
+    if a.has("silent") && a.get("to").is_some() {
+        return Err("--silent and --to ask for different things; give one".into());
+    }
+    let window: u64 = match a.get("window") {
+        Some(v) => v.parse().map_err(|e| format!("--window: {e}"))?,
+        None => 5,
+    };
+    let max: usize = match a.get("max") {
+        Some(v) => v.parse().map_err(|e| format!("--max: {e}"))?,
+        None => 6,
+    };
+
+    let data = read(&a.files[0])?;
+    let (mol, _, report) =
+        load_with_report(&data).map_err(|e| format!("{}: {e}", a.files[0].display()))?;
+    let label = a.files[0].display().to_string();
+    note_first_record_only(&label, &report, "read for its coding regions");
+
+    // Pick the CDS by name, or take the only one. Choosing silently among
+    // several would make `--residue 45` mean a different thing depending on
+    // which feature the reader happened to think of.
+    let span = mol.span();
+    let coding: Vec<(&pl_core::Feature, pl_sanger::consequence::Cds)> = mol
+        .features
+        .iter()
+        .filter_map(|f| pl_sanger::consequence::cds_of(f, span).map(|c| (f, c)))
+        .collect();
+    if coding.is_empty() {
+        return Err(format!(
+            "{label}: no CDS feature, so there is no protein to change"
+        ));
+    }
+    let (feature, cds) = match a.get("cds") {
+        Some(want) => coding
+            .iter()
+            .find(|(_, c)| c.name.eq_ignore_ascii_case(want))
+            .ok_or_else(|| {
+                format!(
+                    "--cds {want}: this file annotates {}",
+                    coding
+                        .iter()
+                        .map(|(_, c)| c.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?,
+        None if coding.len() == 1 => &coding[0],
+        None => {
+            return Err(format!(
+                "--cds NAME: this file annotates {} coding regions ({})",
+                coding.len(),
+                coding
+                    .iter()
+                    .map(|(_, c)| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        }
+    };
+    // The feature's own `/transl_table` beats `--table`, which is the fallback
+    // and says so in the usage line.
+    let code = pl_sanger::consequence::code_of(feature, fallback);
+
+    // `--silent` resolves to "the residue that is already there", which the
+    // engine reads as a recoding. Resolved here rather than in the engine so
+    // that the engine has one request shape and not two.
+    let to = match a.get("to") {
+        Some(v) => {
+            let b = v.as_bytes();
+            if b.len() != 1 {
+                return Err(format!(
+                    "--to {v}: one residue, as a single letter (`*` for a stop)"
+                ));
+            }
+            Some(b[0])
+        }
+        None if a.has("silent") => None,
+        None => return Err("--to A, or --silent to recode without changing the protein".into()),
+    };
+
+    let plan = match to {
+        Some(t) => pl_mutate::plan(&mol, cds, residue, t, &code),
+        None => {
+            // Read the residue that is there, then ask for it back.
+            let reading = pl_sanger::consequence::coding_sequence(cds, &mol.seq)
+                .map_err(|e| format!("{}: {e}", cds.name))?;
+            let protein = code.translate_cds(&reading);
+            match protein.get(residue.saturating_sub(1) as usize) {
+                Some(&aa) => pl_mutate::plan(&mol, cds, residue, aa, &code),
+                None => Err(pl_mutate::PlanError::NoSuchResidue {
+                    residue,
+                    of: protein.len() as u64,
+                }),
+            }
+        }
+    }
+    .map_err(|e| format!("{}: {e}", cds.name))?;
+
+    let screens: Vec<Vec<pl_mutate::screen::Screen>> = if a.has("no-screen") {
+        Vec::new()
+    } else {
+        plan.candidates
+            .iter()
+            .take(max)
+            .map(|c| pl_mutate::screen::screens(&mol, cds, c, window, code))
+            .collect()
+    };
+
+    if a.has("json") {
+        print_mutate_json(&label, &plan, &screens, max);
+    } else {
+        print_mutate(&label, &plan, &screens, max, window, a.has("no-screen"));
+    }
+    Ok(())
+}
+
+/// A plan, for a person.
+fn print_mutate(
+    label: &str,
+    plan: &pl_mutate::Plan,
+    screens: &[Vec<pl_mutate::screen::Screen>],
+    max: usize,
+    window: u64,
+    no_screen: bool,
+) {
+    println!("{label}");
+    if plan.is_silent() {
+        println!(
+            "  {}: recode residue {} of {} ({}) without changing the protein",
+            plan.cds, plan.residue, plan.residues, plan.from as char
+        );
+    } else {
+        println!(
+            "  {}: residue {} of {}, {} -> {}",
+            plan.cds, plan.residue, plan.residues, plan.from as char, plan.to as char
+        );
+    }
+    if plan.candidates.is_empty() {
+        println!("  no codon change produces that, and none is invented to fill the space.");
+        println!();
+        return;
+    }
+    println!();
+    println!(
+        "  {:<12} {:>5}  {:>6}  {:>8}  effect",
+        "codon", "bases", "RSCU", "per 1000"
+    );
+    for (i, c) in plan.candidates.iter().take(max).enumerate() {
+        println!(
+            "  {:<12} {:>5}  {:>6}  {:>8.2}  {}{}",
+            format!(
+                "{} -> {}",
+                String::from_utf8_lossy(&c.from),
+                String::from_utf8_lossy(&c.to)
+            ),
+            c.swaps,
+            match c.rscu {
+                Some(r) => format!("{r:.2}"),
+                None => "--".into(),
+            },
+            c.per_thousand,
+            c.effect.as_str(),
+            if c.delivers(plan.to) {
+                String::new()
+            } else {
+                format!(
+                    "  (does NOT give {}: {})",
+                    plan.to as char,
+                    match c.residue_after {
+                        Some(r) => format!("residue reads {}", r as char),
+                        None => "the protein no longer reaches it".into(),
+                    }
+                )
+            }
+        );
+        println!(
+            "  {:<12} at {}",
+            "",
+            c.edits
+                .iter()
+                .map(|e| format!(
+                    "{}{}>{}",
+                    e.at,
+                    String::from_utf8_lossy(&e.reference),
+                    String::from_utf8_lossy(&e.query)
+                ))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        if let Some(found) = screens.get(i) {
+            match found.first() {
+                Some(s) => {
+                    let sites = s
+                        .clean()
+                        .map(|m| m.describe())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    match s.recoded {
+                        None => println!("  {:<12} screen: {sites} -- no extra bases needed", ""),
+                        Some((r, from, to)) => println!(
+                            "  {:<12} screen: {sites}, with residue {r} recoded {} -> {} ({} bp apart)",
+                            "",
+                            String::from_utf8_lossy(&from),
+                            String::from_utf8_lossy(&to),
+                            s.reach
+                        ),
+                    }
+                }
+                None if !no_screen => println!(
+                    "  {:<12} screen: none within {window} residue(s) -- sequence to check \
+                     this one",
+                    ""
+                ),
+                None => {}
+            }
+        }
+    }
+    println!();
+    println!(
+        "  preference measured over {} codon(s) of this molecule's own CDSs.",
+        plan.counted
+    );
+    println!("  nothing is written; `pl mutate` reports and does not edit.");
+    println!();
+}
+
+/// A plan, as JSON.
+fn print_mutate_json(
+    label: &str,
+    plan: &pl_mutate::Plan,
+    screens: &[Vec<pl_mutate::screen::Screen>],
+    max: usize,
+) {
+    println!("{{");
+    println!("  \"file\": {},", json_str(label));
+    println!("  \"cds\": {},", json_str(&plan.cds));
+    println!("  \"residue\": {},", plan.residue);
+    println!("  \"residues\": {},", plan.residues);
+    println!(
+        "  \"from\": {},",
+        json_str(&(plan.from as char).to_string())
+    );
+    println!("  \"to\": {},", json_str(&(plan.to as char).to_string()));
+    println!("  \"silent\": {},", plan.is_silent());
+    println!("  \"codons_counted\": {},", plan.counted);
+    println!("  \"candidates\": [");
+    let shown: Vec<&pl_mutate::Candidate> = plan.candidates.iter().take(max).collect();
+    for (i, c) in shown.iter().enumerate() {
+        println!("    {{");
+        println!(
+            "      \"from\": {},",
+            json_str(&String::from_utf8_lossy(&c.from))
+        );
+        println!(
+            "      \"to\": {},",
+            json_str(&String::from_utf8_lossy(&c.to))
+        );
+        println!("      \"bases\": {},", c.swaps);
+        match c.rscu {
+            Some(r) => println!("      \"rscu\": {r:.4},"),
+            None => println!("      \"rscu\": null,"),
+        }
+        println!("      \"per_thousand\": {:.4},", c.per_thousand);
+        println!("      \"effect\": {},", json_str(c.effect.as_str()));
+        println!("      \"delivers\": {},", c.delivers(plan.to));
+        println!("      \"edits\": [");
+        for (k, e) in c.edits.iter().enumerate() {
+            println!(
+                "        {{ \"at\": {}, \"from\": {}, \"to\": {} }}{}",
+                e.at,
+                json_str(&String::from_utf8_lossy(&e.reference)),
+                json_str(&String::from_utf8_lossy(&e.query)),
+                if k + 1 == c.edits.len() { "" } else { "," }
+            );
+        }
+        println!("      ],");
+        println!("      \"screens\": [");
+        let empty: Vec<pl_mutate::screen::Screen> = Vec::new();
+        let found = screens.get(i).unwrap_or(&empty);
+        for (k, s) in found.iter().enumerate() {
+            println!("        {{");
+            println!("          \"reach\": {},", s.reach);
+            match s.recoded {
+                Some((r, from, to)) => println!(
+                    "          \"recoded\": {{ \"residue\": {r}, \"from\": {}, \"to\": {} }},",
+                    json_str(&String::from_utf8_lossy(&from)),
+                    json_str(&String::from_utf8_lossy(&to))
+                ),
+                None => println!("          \"recoded\": null,"),
+            }
+            println!("          \"companion\": [");
+            for (j, e) in s.companion.iter().enumerate() {
+                println!(
+                    "            {{ \"at\": {}, \"from\": {}, \"to\": {} }}{}",
+                    e.at,
+                    json_str(&String::from_utf8_lossy(&e.reference)),
+                    json_str(&String::from_utf8_lossy(&e.query)),
+                    if j + 1 == s.companion.len() { "" } else { "," }
+                );
+            }
+            println!("          ],");
+            println!("          \"sites\": [");
+            let clean: Vec<&pl_mutate::screen::Marker> = s.clean().collect();
+            for (j, m) in clean.iter().enumerate() {
+                println!(
+                    "            {{ \"enzyme\": {}, \"gained\": {}, \"at\": {}, \"before\": {}, \"after\": {} }}{}",
+                    json_str(m.enzyme.name),
+                    m.is_gain(),
+                    match m.at {
+                        Some(p) => p.to_string(),
+                        None => "null".into(),
+                    },
+                    m.before,
+                    m.after,
+                    if j + 1 == clean.len() { "" } else { "," }
+                );
+            }
+            println!("          ]");
+            println!("        }}{}", if k + 1 == found.len() { "" } else { "," });
+        }
+        println!("      ]");
+        println!("    }}{}", if i + 1 == shown.len() { "" } else { "," });
+    }
+    println!("  ]");
+    println!("}}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7542,6 +7922,79 @@ mod tests {
         assert_eq!(
             sites, "Which cutters `pl export` puts on the figure.",
             "enum Sites has picked up doc text that is not about cutters"
+        );
+    }
+
+    /// Every verb's description starts in the same column of `pl --help`.
+    ///
+    /// A whole-program help text is read as a table, and one line a few spaces
+    /// out reads as a different column rather than as a typo. It drifts
+    /// silently because each line is written next to the verb it documents and
+    /// never next to the one above it: `pl diff` landed its description at
+    /// column 42 and `pl digest`'s `--absent-from` continuation at 45, and
+    /// both looked right in their own diffs.
+    ///
+    /// The column is read off the text rather than written here, so adding a
+    /// verb cannot make this test stale -- it can only make it fail.
+    #[test]
+    fn every_usage_line_starts_its_description_in_the_same_column() {
+        // The usage block only: `GLOBAL:` and the option blocks below it are a
+        // different table with its own column.
+        // Everything above the first all-caps block header. Below it the
+        // option blocks indent their prose to a column of their own, which is
+        // a different table and not drift.
+        let header = |l: &str| {
+            l.ends_with(':')
+                && !l.starts_with(' ')
+                && l.chars()
+                    .all(|c| c.is_ascii_uppercase() || c == ' ' || c == ':')
+        };
+        let body: Vec<&str> = USAGE
+            .lines()
+            .skip_while(|l| !header(l))
+            .skip(1)
+            .take_while(|l| !header(l))
+            .collect();
+        assert!(
+            body.len() > 20,
+            "the usage block must survive the cut: {} line(s)",
+            body.len()
+        );
+        let mut cols: std::collections::BTreeMap<usize, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for line in body {
+            // A verb line, or a continuation indented to the args column and
+            // beginning with an argument rather than with prose.
+            let is_verb = line.starts_with("    pl ");
+            // A continuation sits exactly at the args column -- character 16
+            // is the first non-space -- and begins with an argument. Prose
+            // indented further belongs to a block below.
+            let is_cont = line.len() > 15
+                && line.starts_with("               ")
+                && !line[15..].starts_with(' ')
+                && line[15..].starts_with(['[', '<', '-']);
+            if !(is_verb || is_cont) {
+                continue;
+            }
+            // The description begins after the LAST run of two or more spaces.
+            let Some(gap) = line.rfind("  ") else {
+                continue;
+            };
+            let start = line[gap..]
+                .find(|c: char| c != ' ')
+                .map(|k| gap + k)
+                .unwrap_or(line.len());
+            if start >= line.len() {
+                continue;
+            }
+            cols.entry(start).or_default().push(line);
+        }
+        assert!(
+            cols.len() == 1,
+            "every description must start in one column; found {:?}",
+            cols.iter()
+                .map(|(c, ls)| (c, ls.len(), ls.first().copied()))
+                .collect::<Vec<_>>()
         );
     }
 
@@ -8146,6 +8599,69 @@ mod tests {
             stale.len(),
             stale.join("\n  - ")
         );
+
+        // The SEVENTH fact, and the one that was wrong when this check was
+        // added: the blockquote also names the two counts in WORDS, and words
+        // are invisible to `number_before`. It read "Nineteen of the
+        // twenty-one are" while the tree held twenty-one of twenty-three --
+        // stale by two crates, in the same paragraph whose whole subject is
+        // numbers going stale, because the sentence was prose a test read past
+        // rather than a number a test recomputed.
+        let free = in_words(members - with_deps.len());
+        let pair = format!(
+            // Sentence-initial, so the first word is capitalised and the
+            // second is not. Spelled by the same function either way: two
+            // spellings of one number is how the paragraph drifted in the
+            // first place.
+            "{}{} of the {} are",
+            free[..1].to_uppercase(),
+            &free[1..],
+            in_words(members)
+        );
+        assert!(
+            flat.contains(&pair),
+            "the blockquote should say {pair:?} -- {} of the {members} members \
+             take no dependency outside this workspace",
+            members - with_deps.len()
+        );
+    }
+
+    /// A small cardinal, spelled out in lower case. Only as far as the counts
+    /// here can reach; anything else is a loud panic rather than a wrong word,
+    /// because a silently mis-spelled number in a staleness guard is the defect
+    /// the guard exists to catch.
+    fn in_words(n: usize) -> String {
+        const ONES: [&str; 20] = [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+        ];
+        const TENS: [&str; 10] = [
+            "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+        ];
+        match n {
+            0..=19 => ONES[n].to_string(),
+            20..=99 if n.is_multiple_of(10) => TENS[n / 10].to_string(),
+            20..=99 => format!("{}-{}", TENS[n / 10], ONES[n % 10]),
+            _ => panic!("in_words only reaches 99; asked for {n}"),
+        }
     }
 
     /// The byte offset just past the `}` that returns `line` to brace depth

@@ -25,6 +25,55 @@ which.
 
 ## [Unreleased]
 
+### Added
+
+- **`pl mutate` — how to make a protein change.** Give it a residue and the
+  amino acid you want there and it reports the codon changes that deliver it,
+  ranked by least damage to the protein and then by fewest bases, with each
+  candidate's effect *measured* by applying the edit and re-translating through
+  the same `pl_sanger::consequence` path that `pl diff` and `pl sanger` use.
+  Codon preference (RSCU, per-thousand) is taken from the CDSs annotated in the
+  file in front of you, so the recommendation suits the construct's own host.
+  `--silent` recodes a residue in place instead. New crate `pl-mutate`.
+- **A silent companion change that puts a restriction site next to the edit**,
+  so clones can be screened on a gel instead of sequenced. The sites are found
+  by digesting the patched molecule and comparing cut counts — measured, not
+  predicted — and a companion is offered only after it has been checked for
+  consequences in *every* CDS in the file, because a change that is silent in
+  its own gene can be missense in an overlapping one.
+- **GUI: a `Plan a change…` button** beside *Copy protein* in the Features
+  panel, opening a modeless planner on the selected CDS. It writes nothing. A
+  plan records the operation-log cursor it was computed at and says so when the
+  molecule is edited underneath it, because the base positions it names are
+  only true of the molecule it read.
+- **MCP: `plan_mutation`**, the same engine over the protocol.
+- `pl_sanger::consequence::codon_positions`, the plus-strand positions of each
+  codon in translation order, and `coding_parts`, every annotated CDS's coding
+  bases — the one extraction the three copies below now share.
+
+### Fixed
+
+- **Codon usage ignored `/codon_start`.** `pl seqstat --codon`, the MCP
+  server's codon tool and the initiation-context report each extracted coding
+  bases with their own open-coded loop, and none of the three honoured the
+  qualifier: a CDS recorded with `/codon_start=2` was counted one base out of
+  frame, so every codon in it, and the GC3 derived from them, were wrong.
+  Measured on a 48 bp record: 9 codons from `ATG`, where the file says 8 from
+  `TGA` with 2 trailing bases. All three now route through `coding_parts`.
+- **`pl seqstat --initiation` invented a start codon for a truncated CDS.** A
+  record whose 5' end is cut off states that with `/codon_start` 2 or 3; its
+  first codon is not a start codon and the Shine-Dalgarno context upstream of
+  it is not a ribosome binding site. Those CDSs are now skipped and counted.
+- **Every modeless window opened on top of the main toolbar**, hiding New,
+  Open, Save, Undo and Redo behind something the user had to drag off them.
+  egui fixes a window's first position from the available rect of the frame it
+  is first shown in, and on that frame the panels are not laid out yet. The
+  design, religation and mutagenesis windows now open below the toolbar.
+- The README's claim about how many crates are dependency-free was spelled out
+  in words, which the staleness guard read past: it said *nineteen of the
+  twenty-one* while the tree held twenty-one of twenty-three. The guard now
+  recomputes that sentence too.
+
 ## [0.14.0] - 2026-12-17
 
 Two questions this tree could compute the inputs to and never answered. *What

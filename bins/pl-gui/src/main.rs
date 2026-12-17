@@ -33,6 +33,7 @@ mod map;
 /// The menu bar, as data. Compiled and tested on every platform; see the
 /// module header for why.
 mod menu;
+mod mutate;
 /// File ▸ New: the one door into this program that is not a file. See the
 /// module header for why the bases travel through the file path regardless.
 mod newdoc;
@@ -1961,11 +1962,30 @@ struct App {
     /// what made the welcome screen stutter.
     dna_owner: Option<Option<String>>,
 
+    /// Where a free-floating panel window opens the first time.
+    ///
+    /// Recomputed every frame from the root `Ui` once the toolbar and the tab
+    /// strip have been drawn into it, which is the only place the content
+    /// region's top-left is actually known. egui memoises a window's position
+    /// from the available rect of the frame it is FIRST shown in, and on that
+    /// frame the panels have not been laid out — measured: both `Cut and
+    /// religate` and the mutagenesis planner opened across the toolbar, hiding
+    /// New, Open, Save, Undo and Redo behind a window the user then had to drag
+    /// off them.
+    panel_home: egui::Pos2,
+
     /// The Design primers panel, if it is open.
     ///
     /// It holds a snapshot of the selection it was opened on, not a live
     /// reference to it -- see `design.rs`.
     design: Option<design::Panel>,
+    /// The mutagenesis planner, if it is open.
+    ///
+    /// Holds the CDS's NAME and not its index, for the reason `design` holds a
+    /// snapshot: a feature list is reordered by every `SetFeature`, so an index
+    /// kept across a frame names a different gene, silently, with every number
+    /// in the plan still looking reasonable.
+    mutate: Option<mutate::Panel>,
     /// The cut-and-religate panel, when it is open.
     clone_panel: Option<clone::Panel>,
     /// The Help window, when it is open.
@@ -3244,7 +3264,9 @@ impl App {
             last_autosave: None,
             last_touch: None,
             dna_owner: None,
+            panel_home: egui::pos2(16.0, 16.0),
             design: None,
+            mutate: None,
             clone_panel: None,
             help: None,
             feature_edit: None,
@@ -3597,6 +3619,7 @@ impl App {
         // building is thrown away for a swap they can undo by clicking a tab.
         self.enzyme_set = pl_enzymes::EnzymeSet::All;
         self.design = None;
+        self.mutate = None;
         self.clone_panel = None;
         self.feature_edit = None;
         // ...but not out of somebody else's pocket. The period is ONE clock for
@@ -3620,6 +3643,19 @@ impl App {
     /// reason they cannot see.
     fn close_design(&mut self, why: &str) {
         if let Some(p) = self.design.take() {
+            if p.result.is_some() {
+                self.notice = Some(why.to_string());
+            }
+        }
+    }
+
+    /// Drop the mutagenesis planner, saying so if there was a plan in it.
+    ///
+    /// [`App::close_design`]'s contract exactly, and for the same reason: the
+    /// plan took a digest of the whole molecule per candidate to compute, and a
+    /// window that disappears without a word is indistinguishable from a crash.
+    fn close_mutate(&mut self, why: &str) {
+        if let Some(p) = self.mutate.take() {
             if p.result.is_some() {
                 self.notice = Some(why.to_string());
             }
@@ -6206,6 +6242,9 @@ impl eframe::App for App {
         self.hot_shown = std::mem::take(&mut self.hot);
         self.top_bar(ui);
         self.tab_strip(ui);
+        // After them and BEFORE the side panel: the top of the content region,
+        // at the window's own left edge. See `App::panel_home`.
+        self.panel_home = ui.available_rect_before_wrap().min + egui::vec2(16.0, 16.0);
         // Between the tab strip and the panels, so it is a band across the
         // window rather than something inside one tab: find searches the
         // molecule, not the list you happen to be looking at.
@@ -6215,6 +6254,7 @@ impl eframe::App for App {
         self.paste_dialog(&ctx);
         self.clone_panel(&ctx);
         self.design_panel(&ctx);
+        self.mutate_panel(&ctx);
         self.feature_editor(&ctx);
         self.help_window(&ctx);
         // After the panels, so the question paints over the document it is
@@ -8869,6 +8909,7 @@ impl App {
         let mut duplicate = None;
         let mut remove = None;
         let mut copy_feature_protein = None;
+        let mut plan_mutation = None;
         // Computed before the closure, which borrows `self`: whether the
         // selected feature is one `Translations::build` gave a reading to. That
         // is the same test the track uses, so a feature with a `Copy protein`
@@ -8940,7 +8981,35 @@ impl App {
                     );
                 }
             });
+            // Same predicate as `Copy protein` and for the same reason -- it
+            // asks the feature for a reading, not the selection -- but a
+            // translated non-CDS segment has residues and no codon frame to
+            // change them in, so `Panel::open` refuses those itself and says
+            // which feature it refused. Greying this on `protein_here` alone
+            // would have offered it on a ticked `aa` segment; the refusal names
+            // the reason, which a greyed button cannot.
+            ui.add_enabled_ui(protein_here, |ui| {
+                let b = ui.button("Plan a change…");
+                if protein_here {
+                    if b.on_hover_text(
+                        "The codon change that makes a protein change, ranked by least damage \
+                         then fewest bases, with a restriction site a silent companion change \
+                         can create so the clones can be screened on a gel. Writes nothing.",
+                    )
+                    .clicked()
+                    {
+                        plan_mutation = self.selected;
+                    }
+                } else {
+                    b.on_disabled_hover_text(
+                        "Nothing selected here is translated, so there is no residue to change.",
+                    );
+                }
+            });
         });
+        if let Some(i) = plan_mutation {
+            self.open_mutate(i);
+        }
         if let Some(i) = copy_feature_protein {
             let p = self.feature_protein_path(i);
             if let Some(s) = self.do_copy_protein(p) {
@@ -15362,6 +15431,31 @@ impl App {
         }
     }
 
+    /// Open the mutagenesis planner on the selected feature.
+    ///
+    /// Takes the FEATURE and not the sequence selection, for the reason the
+    /// `Copy protein` button beside it does: `/codon_start`, `/transl_table`,
+    /// the strand and the `join()` are the feature's, and a selection over the
+    /// same bases carries none of them. A plan computed off the selection would
+    /// name real positions in the wrong frame.
+    fn open_mutate(&mut self, feature: usize) {
+        self.settle();
+        let Some(d) = self.bench.get() else {
+            return;
+        };
+        let mol = d.molecule();
+        let title = d
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| mol.name.clone());
+        match mutate::Panel::open(title, mol, feature, self.doc_code) {
+            Ok(p) => self.mutate = Some(p),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
     /// The document on screen.
     ///
     /// Named `document()` rather than `active()` so the 88 call sites this
@@ -15747,6 +15841,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        panel.home = self.panel_home;
         let keep = clone::show(ctx, &mut panel, &mol, at, &refs, dark, &methylation);
 
         if let Some(i) = panel.wanted.take() {
@@ -15833,6 +15928,47 @@ impl App {
         panel.circular = mol.topology.is_circular();
     }
 
+    /// Draw the mutagenesis planner and service what it asked for.
+    ///
+    /// `doc_at` is refreshed every frame from the log cursor and the plan
+    /// records the cursor it was computed at, so an edit made in the window
+    /// behind this one turns the base positions on screen into a warning
+    /// instead of leaving them to be read as current. The panel writes nothing,
+    /// which is why the warning is enough here where the design panel needs a
+    /// hard gate: there is no Apply to guard.
+    fn mutate_panel(&mut self, ctx: &egui::Context) {
+        // Before the take, for `design_panel`'s reason.
+        if self.document().is_none() {
+            self.close_mutate(
+                "the mutagenesis planner was closed: the document it described is no longer open",
+            );
+            return;
+        }
+        let Some(mut panel) = self.mutate.take() else {
+            return;
+        };
+        let dark = ctx.options(|o| o.theme_preference) != egui::ThemePreference::Light;
+        if let Some(d) = self.bench.get() {
+            panel.doc_at = d.log.cursor();
+        }
+        let keep = mutate::show(ctx, &mut panel, self.panel_home, dark);
+        // Serviced after the frame: `compute` borrows the molecule, and the
+        // molecule is behind the `&mut self` the closure above was holding.
+        if std::mem::take(&mut panel.compute_request) {
+            let code = self.doc_code;
+            if let Some(d) = self.bench.get() {
+                panel.compute(d.molecule(), code);
+            }
+            // The result is drawn by the NEXT frame, and egui only paints when
+            // something asks it to. Without this the plan appears on the user's
+            // next mouse movement, which reads as the button having missed.
+            ctx.request_repaint();
+        }
+        if keep {
+            self.mutate = Some(panel);
+        }
+    }
+
     fn design_panel(&mut self, ctx: &egui::Context) {
         // Checked *before* the take. Taking first and then returning on a
         // missing document dropped the panel, its constraints and its report
@@ -15859,7 +15995,7 @@ impl App {
             d.molecule().seq.clone()
         };
         self.refresh_design_panel(&mut panel);
-        let keep = design::show(ctx, &mut panel, &seq, dark);
+        let keep = design::show(ctx, &mut panel, &seq, self.panel_home, dark);
 
         // Applied after the frame, because `App::edit` needs `&mut self` and
         // the panel is holding a borrow of it during the closure.

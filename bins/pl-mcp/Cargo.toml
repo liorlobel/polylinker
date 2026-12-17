@@ -21,4 +21,5 @@ pl-features.workspace = true
 pl-fileio.workspace = true
 pl-thermo.workspace = true
 pl-sanger.workspace = true
+pl-mutate.workspace = true
 pl-seqstat.workspace = true

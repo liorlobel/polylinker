@@ -320,6 +320,58 @@ fn tool_list() -> Vec<Value> {
             &["reference", "query"],
         ),
         tool(
+            "plan_mutation",
+            "The inverse of compare_molecules: given a protein change you WANT, \
+             which DNA change makes it. Names the codon now there, every codon \
+             the genetic code allows for the residue asked for, how many bases \
+             each costs, and how often the molecule's OWN annotated CDSs use \
+             that codon -- there is no built-in host table, the preference is \
+             measured from the construct in front of you and the number of \
+             codons it was measured over is reported. Every candidate is \
+             verified by applying it, re-extracting the coding sequence and \
+             re-translating, so the effect reported is measured rather than \
+             predicted; a candidate that does not produce the requested residue \
+             is listed and labelled rather than dropped. Also reports a SILENT \
+             COMPANION recoding nearby that creates or destroys a restriction \
+             site unique in the whole plasmid, so clones can be screened by \
+             digest instead of by sequencing -- the companion is checked to be \
+             synonymous in EVERY gene covering those bases, not only in the one \
+             being edited. Honours /codon_start, /transl_table and the strand. \
+             Writes nothing.",
+            vec![
+                ("file", "string", "Path to the sequence file"),
+                (
+                    "residue",
+                    "number",
+                    "Which residue of the protein, counting from 1",
+                ),
+                (
+                    "to",
+                    "string",
+                    "The residue wanted, as one letter (`*` for a stop). Omit \
+                     for a silent recoding of the residue already there.",
+                ),
+                (
+                    "cds",
+                    "string",
+                    "Which CDS, by its label. Required when the file annotates \
+                     more than one.",
+                ),
+                (
+                    "table",
+                    "number",
+                    "NCBI transl_table for features that name none; default 11",
+                ),
+                (
+                    "window",
+                    "number",
+                    "How many residues either side to search for a silent \
+                     companion; default 5. One oligo has to span both changes.",
+                ),
+            ],
+            &["file", "residue"],
+        ),
+        tool(
             "melting_temperature",
             "Nearest-neighbour Tm for one or more oligos.",
             vec![("oligos", "string", "Comma-separated sequences")],
@@ -703,6 +755,168 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
             lines.extend(cuts);
             text_result(lines.join("\n"))
         }
+        "plan_mutation" => {
+            let (mol, report) = load(&text_arg(a, "file")?)?;
+            let residue = a
+                .get("residue")
+                .and_then(|v| v.as_f64())
+                .ok_or("residue: which residue of the protein, counting from 1")?;
+            if residue < 1.0 || residue.fract() != 0.0 {
+                return Err(format!("residue {residue}: a whole number from 1"));
+            }
+            let residue = residue as u64;
+            let table = a
+                .get("table")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as u8)
+                .unwrap_or(11);
+            let fallback = pl_core::translate::table(table)
+                .ok_or_else(|| format!("table {table}: not an NCBI genetic code"))?;
+            let window = a
+                .get("window")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as u64)
+                .unwrap_or(5);
+
+            let span = mol.span();
+            let coding: Vec<(&pl_core::Feature, pl_sanger::consequence::Cds)> = mol
+                .features
+                .iter()
+                .filter_map(|f| pl_sanger::consequence::cds_of(f, span).map(|c| (f, c)))
+                .collect();
+            if coding.is_empty() {
+                return Err("no CDS feature, so there is no protein to change".into());
+            }
+            let names = || {
+                coding
+                    .iter()
+                    .map(|(_, c)| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            // Never chosen silently among several: `residue 45` means a
+            // different thing in each gene, so a default would make the answer
+            // depend on which one the asker happened to have in mind.
+            let (feature, cds) = match a.get("cds").and_then(|v| v.as_str()) {
+                Some(want) => coding
+                    .iter()
+                    .find(|(_, c)| c.name.eq_ignore_ascii_case(want))
+                    .ok_or_else(|| format!("cds {want:?}: this file annotates {}", names()))?,
+                None if coding.len() == 1 => &coding[0],
+                None => {
+                    return Err(format!(
+                        "cds: this file annotates {} coding regions ({})",
+                        coding.len(),
+                        names()
+                    ))
+                }
+            };
+            let code = pl_sanger::consequence::code_of(feature, fallback);
+
+            let reading = pl_sanger::consequence::coding_sequence(cds, &mol.seq)
+                .map_err(|e| format!("{}: {e}", cds.name))?;
+            let protein = code.translate_cds(&reading);
+            let to = match a.get("to").and_then(|v| v.as_str()) {
+                Some(v) => {
+                    let b = v.as_bytes();
+                    if b.len() != 1 {
+                        return Err(format!("to {v:?}: one residue, as a single letter"));
+                    }
+                    b[0]
+                }
+                // Omitted means "keep what is there", which the engine reads as
+                // a recoding.
+                None => *protein.get((residue - 1) as usize).ok_or_else(|| {
+                    format!(
+                        "residue {residue} of a protein {} residues long",
+                        protein.len()
+                    )
+                })?,
+            };
+
+            let plan = pl_mutate::plan(&mol, cds, residue, to, &code)
+                .map_err(|e| format!("{}: {e}", cds.name))?;
+
+            let mut l = first_record_only(&report);
+            if plan.is_silent() {
+                l.push(format!(
+                    "{}: recode residue {} of {} ({}) without changing the protein.",
+                    plan.cds, plan.residue, plan.residues, plan.from as char
+                ));
+            } else {
+                l.push(format!(
+                    "{}: residue {} of {}, {} -> {}.",
+                    plan.cds, plan.residue, plan.residues, plan.from as char, plan.to as char
+                ));
+            }
+            if plan.candidates.is_empty() {
+                l.push("No codon change produces that.".to_string());
+                return Ok(text_result(l.join("\n")));
+            }
+            l.push(String::new());
+            for c in plan.candidates.iter().take(6) {
+                l.push(format!(
+                    "{} -> {} at {} ({} base(s), {}{}, {:.1} per 1000){}",
+                    String::from_utf8_lossy(&c.from),
+                    String::from_utf8_lossy(&c.to),
+                    c.edits
+                        .iter()
+                        .map(|e| format!(
+                            "{}{}>{}",
+                            e.at,
+                            String::from_utf8_lossy(&e.reference),
+                            String::from_utf8_lossy(&e.query)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    c.swaps,
+                    c.effect.as_str(),
+                    match c.rscu {
+                        Some(r) => format!(", RSCU {r:.2}"),
+                        None => String::new(),
+                    },
+                    c.per_thousand,
+                    if c.delivers(plan.to) {
+                        String::new()
+                    } else {
+                        format!(
+                            " -- DOES NOT give {}: {}",
+                            plan.to as char,
+                            match c.residue_after {
+                                Some(r) => format!("the residue reads {}", r as char),
+                                None => "the protein no longer reaches it".into(),
+                            }
+                        )
+                    }
+                ));
+                for s in pl_mutate::screen::screens(&mol, cds, c, window, code)
+                    .iter()
+                    .take(1)
+                {
+                    let sites = s
+                        .clean()
+                        .map(|m| m.describe())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    l.push(match s.recoded {
+                        None => format!("    screen: {sites} -- no extra bases needed"),
+                        Some((r, from, to)) => format!(
+                            "    screen: {sites}, with residue {r} recoded {} -> {} ({} bp apart)",
+                            String::from_utf8_lossy(&from),
+                            String::from_utf8_lossy(&to),
+                            s.reach
+                        ),
+                    });
+                }
+            }
+            l.push(String::new());
+            l.push(format!(
+                "Codon preference measured over {} codon(s) of this molecule's own CDSs. \
+                 Nothing was written.",
+                plan.counted
+            ));
+            text_result(l.join("\n"))
+        }
         "compare_molecules" => {
             let (refm, ref_report) = load(&text_arg(a, "reference")?)?;
             let (qm, q_report) = load(&text_arg(a, "query")?)?;
@@ -942,24 +1156,13 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
             // table for a frame that encodes nothing. Each CDS is counted in
             // its own frame and the counts summed -- joining them first would
             // let one ragged annotation shift every CDS after it.
-            let circular = m.topology.is_circular();
-            let mut parts: Vec<Vec<u8>> = Vec::new();
-            for f in &m.features {
-                if !f.kind.eq_ignore_ascii_case("CDS") {
-                    continue;
-                }
-                let Some((start, end)) = f.extent(m.span(), circular) else {
-                    continue;
-                };
-                let Some(sub) = m.subseq(start, end) else {
-                    continue;
-                };
-                parts.push(if f.strand.is_reverse() {
-                    pl_core::reverse_complement(&sub)
-                } else {
-                    sub
-                });
-            }
+            //
+            // Through `coding_parts` rather than a loop here, because the loop
+            // that used to be here read the strand and not `/codon_start`, so
+            // a CDS the file says begins at base 2 of its region was counted
+            // from base 1 and every codon of it came out one base out of
+            // frame.
+            let (parts, _unreadable) = pl_sanger::consequence::coding_parts(&m);
 
             l.push(String::new());
             if parts.is_empty() {
@@ -1439,6 +1642,148 @@ mod tests {
     /// Call one tool and return the text it replied with, error or not.
     fn call_tool(name: &str, args: Vec<(&str, Value)>) -> String {
         call_tool_full(name, args).0
+    }
+
+    // --- plan_mutation ------------------------------------------------------
+
+    /// A GenBank record carrying one CDS, for the mutation tools.
+    fn mutable_record(label: &str, extra: &str) -> String {
+        // 120 bp of filler, then `M K G F P E C D *`, then 120 more, so a
+        // six-base recognition site has room to be unique.
+        let flank_a = "AGTAGTCAGAAGTTGCATTAGCCCGACAATCAGTATAGTATTTTATCTGGGTGTCACTGA\
+                       ATCAAACAATTGTCCGGGATTTTGGGCTCGAAGCAGAAATGATGGCAGTATTTCTGGGCT";
+        let flank_b = "GAACCATAGCTCCATTAAACGGCTCTGGCTCTGTATTGTGCCGACAGGGATTCGGACCGT\
+                       AGCGTCTCGTCACAACCTTAGCGCTTCCTCCGTTCGTCCTAGGCAGTTACCAATGTGGTA";
+        let seq = format!("{flank_a}ATGAAAGGGTTTCCCGAATGCGATTAA{flank_b}");
+        format!(
+            "LOCUS       m                        {} bp    DNA     circular SYN 17-DEC-2026
+FEATURES             Location/Qualifiers
+     CDS             121..147
+                     /label=\"{label}\"
+{extra}ORIGIN
+        1 {seq}
+//
+",
+            seq.len()
+        )
+    }
+
+    #[test]
+    fn plan_mutation_names_the_codon_and_the_base_it_changes() {
+        let path = fixture("m.gb", &mutable_record("testGene", ""));
+        let text = call_tool(
+            "plan_mutation",
+            vec![
+                ("file", s(path)),
+                ("residue", Value::Number(2.0)),
+                ("to", s("E")),
+                ("table", Value::Number(1.0)),
+            ],
+        );
+        assert!(
+            text.contains("residue 2 of 9, K -> E"),
+            "the request, with the protein's length: {text}"
+        );
+        assert!(text.contains("AAA -> GAA at 124A>G"), "{text}");
+        assert!(text.contains("missense"), "{text}");
+        assert!(
+            text.contains("measured over 9 codon(s)"),
+            "the preference's denominator must be stated: {text}"
+        );
+        assert!(
+            text.contains("Nothing was written"),
+            "and that it writes nothing: {text}"
+        );
+    }
+
+    #[test]
+    fn plan_mutation_without_a_target_recodes_in_place() {
+        // `to` omitted is a silent recoding, not an error and not a default
+        // residue.
+        let path = fixture("m.gb", &mutable_record("testGene", ""));
+        let text = call_tool(
+            "plan_mutation",
+            vec![
+                ("file", s(path)),
+                ("residue", Value::Number(5.0)),
+                ("table", Value::Number(1.0)),
+            ],
+        );
+        assert!(
+            text.contains("recode residue 5 of 9 (P) without changing the protein"),
+            "{text}"
+        );
+        assert!(text.contains("synonymous"), "{text}");
+        assert!(!text.contains("missense"), "{text}");
+    }
+
+    #[test]
+    fn plan_mutation_will_not_choose_between_two_genes() {
+        // `residue 2` means a different thing in each, so a default would make
+        // the answer depend on which gene the asker had in mind.
+        let two = mutable_record(
+            "alpha",
+            "     CDS             121..147\n                     /label=\"beta\"\n",
+        );
+        let path = fixture("two.gb", &two);
+        let (text, is_err) = call_tool_full(
+            "plan_mutation",
+            vec![
+                ("file", s(path.clone())),
+                ("residue", Value::Number(2.0)),
+                ("to", s("E")),
+            ],
+        );
+        assert!(is_err, "{text}");
+        assert!(
+            text.contains("alpha") && text.contains("beta"),
+            "the refusal must name the choices: {text}"
+        );
+
+        let text = call_tool(
+            "plan_mutation",
+            vec![
+                ("file", s(path)),
+                ("cds", s("beta")),
+                ("residue", Value::Number(2.0)),
+                ("to", s("E")),
+            ],
+        );
+        assert!(text.contains("beta"), "{text}");
+    }
+
+    #[test]
+    fn plan_mutation_refuses_a_residue_the_protein_does_not_reach() {
+        let path = fixture("m.gb", &mutable_record("testGene", ""));
+        let (text, is_err) = call_tool_full(
+            "plan_mutation",
+            vec![
+                ("file", s(path)),
+                ("residue", Value::Number(400.0)),
+                ("to", s("A")),
+            ],
+        );
+        assert!(is_err, "{text}");
+        assert!(
+            text.contains("400") && text.contains("9 residues long"),
+            "the refusal must say how long the protein is: {text}"
+        );
+    }
+
+    #[test]
+    fn plan_mutation_refuses_half_a_residue() {
+        // A residue index is a count, and 2.5 of a protein is not a position.
+        let path = fixture("m.gb", &mutable_record("testGene", ""));
+        let (text, is_err) = call_tool_full(
+            "plan_mutation",
+            vec![
+                ("file", s(path)),
+                ("residue", Value::Number(2.5)),
+                ("to", s("A")),
+            ],
+        );
+        assert!(is_err, "{text}");
+        assert!(text.contains("whole number"), "{text}");
     }
 
     #[test]

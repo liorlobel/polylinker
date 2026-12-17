@@ -398,12 +398,22 @@ pub fn features(
 }
 
 /// Draw the panel. Returns false when it should close.
-pub fn show(ctx: &egui::Context, panel: &mut Panel, seq: &[u8], dark: bool) -> bool {
+pub fn show(
+    ctx: &egui::Context,
+    panel: &mut Panel,
+    seq: &[u8],
+    home: egui::Pos2,
+    dark: bool,
+) -> bool {
     let mut open = true;
     egui::Window::new("Design primers")
         .collapsible(false)
         .resizable(true)
         .default_width(720.0)
+        // See `App::panel_home`: without this the window opens across the
+        // toolbar, because egui memoises the available rect of the frame it is
+        // first shown in and the panels are not laid out yet on that frame.
+        .default_pos(home)
         .open(&mut open)
         .show(ctx, |ui| body(ui, panel, seq, dark));
     open && !panel.close

@@ -7,9 +7,9 @@ licensed database that cites every source. Publishes its own correctness. Never
 sends a sequence anywhere.
 
 > **Status: pre-release.** The desktop app, the `pl` command line, the browser
-> build, Python bindings and an MCP server all work today, across 22 workspace
-> crates and 186,119 lines of Rust, 107,268 of it dependency-free (154 `.rs`
-> files under `crates/` and `bins/`), with 2,238 `#[test]` functions and a
+> build, Python bindings and an MCP server all work today, across 23 workspace
+> crates and 189,679 lines of Rust, 110,034 of it dependency-free (159 `.rs`
+> files under `crates/` and `bins/`), with 2,285 `#[test]` functions and a
 > 77-step gate (`Step` invocations in `tools/ci.ps1`) that cross-checks the
 > answers against Biopython, pydna, SciPy and the SEGUID reference
 > implementation. Counted 2026-08-10, and recounted on every test run since:
@@ -18,8 +18,8 @@ sends a sequence anywhere.
 > than a test; lines are `wc -l`; crates are the `members` of the root
 > `Cargo.toml`; **dependency-free** is a property of a crate and not a mood —
 > a member every one of whose dependencies is another member of this
-> workspace. Nineteen of the twenty-one are, and the two that are not are the
-> two that face outwards: `bins/pl-gui` (eframe, rfd, egui-phosphor, and on macOS only the objc2 trio for its menu bar and Dock icon) and
+> workspace. Twenty-one of the twenty-three are, and the two that are not are
+> the two that face outwards: `bins/pl-gui` (eframe, rfd, egui-phosphor, and on macOS only the objc2 trio for its menu bar and Dock icon) and
 > `crates/pl-py` (pyo3). All six numbers are recomputed from the tree by
 > `the_readme_headline_counts_are_the_counts_in_the_tree` in
 > `bins/pl/src/main.rs`, which fails the gate when this paragraph disagrees
@@ -438,6 +438,51 @@ and a minus-strand gene all come out right without three separate cases. It is
 the same function behind `pl diff`, `pl sanger`, the GUI's Reads panel and the
 MCP server's `compare_molecules`, so no two of them can reach different
 conclusions about one pair of files.
+
+### How to make a protein change
+
+`pl mutate` answers the question a site-directed mutagenesis starts with —
+*which bases do I change, and how will I know a clone worked?*
+
+```bash
+pl mutate plasmid.gb --cds AmpR --residue 44 --to A   # the codons that give alanine there
+pl mutate plasmid.gb --residue 44 --silent            # recode in place, protein unchanged
+pl mutate plasmid.gb --residue 44 --to A --json       # the edits, machine-readable
+```
+
+```
+AmpR · residue 44 of 287: P → A
+  CCT → GCT   1 base   RSCU 1.41   19.52/1000   missense
+    831C>G
+    screen: XhoI gained at 831 (0 → 1 cut(s)), with residue 45 recoded AGG -> CGA (5 bp apart)
+```
+
+Three things it does that a codon table does not.
+
+**It ranks by least damage, then fewest bases.** Both matter and they disagree:
+at residue 1 of a gene, `ATG → GCG` delivers the alanine asked for *and* loses
+the start codon, so it is reported as `StartLost` rather than offered as the
+one-base answer. The effect of every candidate is measured by applying it and
+re-translating — the same `pl_sanger::consequence` path behind `pl diff` and
+`pl sanger` — not inferred from the codon.
+
+**It prefers the codons this molecule actually uses.** RSCU and per-thousand
+come from the CDSs annotated in the file in front of you, honouring each one's
+`/codon_start` and `/transl_table`, so the recommendation suits the host the
+construct was built for rather than a table of *E. coli* averages.
+
+**It finds a way to screen the clones on a gel.** The `screen:` line is a
+restriction site that a *silent* companion change within five residues creates
+or destroys — a diagnostic digest instead of a sequencing reaction. The sites
+are found by **digesting the patched molecule** and comparing cut counts, not
+by predicting them, and a companion is only offered once it has been checked
+for consequences in **every** CDS in the file: a change silent in its own gene
+can be missense in an overlapping one, and on a plasmid with nested reading
+frames that is not a hypothetical.
+
+Nothing is written. The GUI's **Plan a change…** button, beside *Copy protein*
+in the Features panel, is the same engine, and the MCP server exposes it as
+`plan_mutation`.
 
 ## Try it
 
