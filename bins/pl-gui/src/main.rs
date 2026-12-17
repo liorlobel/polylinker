@@ -30719,6 +30719,52 @@ mod tests {
         ms
     }
 
+    /// The minimum of a few `frame_ms` runs, which is what a per-frame cost has
+    /// to be compared against.
+    ///
+    /// MEASURED, and this exists because the alternative was caught being
+    /// wrong. On 2026-12-17 the macOS leg of the gate failed
+    /// `the_track_costs_a_fraction_of_a_frame_at_plasmid_scale` at `off 2.036
+    /// ms -> on 5.392 ms` on a commit that passed the same test on the other
+    /// two legs, and investigating that turned up something worse than a flake:
+    /// the test had been measuring its two arms AGAINST DIFFERENT WORK. Both
+    /// arms ran on ONE app, so the `off` arm left the view near the bottom of
+    /// the document; switching the track on changes `row_h` from 32.88 to
+    /// 75.50, which re-maps the same pixel offset to a different row and lets
+    /// the second arm scroll again -- over rows twice as tall, so the arm that
+    /// is supposed to be MORE expensive painted FEWER rows a frame. That is why
+    /// the old numbers read `on` FASTER than `off` in four local runs out of
+    /// five (ratios 0.594, 0.847, 0.911, 1.056, 0.651, one of them a NEGATIVE
+    /// marginal cost) while the honest figure is near 3.
+    ///
+    /// INTERFERENCE ONLY EVER ADDS TIME. Nothing makes a frame cheaper than the
+    /// work in it, so the minimum over a few repetitions estimates the cost with
+    /// nothing else running, and a minimum is what another minimum can fairly be
+    /// compared with. A mean carries whatever else the machine was doing into
+    /// the number: across five runs of the old test the `off` arm alone ranged
+    /// 2.907..4.229 ms, 1.45x between its own minimum and maximum. With this
+    /// helper the same arm ran 2.659..3.529 ms over five runs, 1.33x, and the
+    /// ratio those runs produced was 2.314..2.541.
+    ///
+    /// EACH REPETITION GETS A FRESH APP *AND* A FRESH CONTEXT. A fresh `App` is
+    /// not enough: the scroll offset lives in egui's memory under the scroll
+    /// area's id, not in the application, so a second repetition on the same
+    /// context starts where the first stopped. MEASURED -- the first attempt at
+    /// this helper reused the context and failed with `the premise: the view
+    /// actually scrolled (112 -> 112)`, the bottom of the document, on a brand
+    /// new `App`. Both arms are then built and measured identically, which is
+    /// the property the old harness lacked.
+    fn best_frame_ms(n: usize, reps: usize, mut build: impl FnMut() -> App) -> f64 {
+        assert!(reps > 0, "a minimum over no runs is not a measurement");
+        (0..reps)
+            .map(|_| frame_ms(&mut build(), &test_ctx(), n))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Repetitions per arm. Three is enough that one scheduling spike cannot
+    /// decide the result, and cheap enough to keep this test near three seconds.
+    const PERF_REPS: usize = 3;
+
     /// MEASURED wall time for the ORF scan, at both ends of the corpus, and it
     /// can fail: the scan must not be on the UI thread, and the assertion is
     /// that the FRAME the user gets while it runs is not the scan.
@@ -30949,49 +30995,115 @@ mod tests {
         v
     }
 
-    /// MEASURED, and it can fail: the marginal cost of the whole track — one
-    /// residue lane per strand, the complement row and the ORF strip — is
-    /// asserted to stay under a millisecond a frame at plasmid scale.
+    /// MEASURED: what the whole track — one residue lane per strand, the
+    /// complement row and the ORF strip — costs a frame at plasmid scale.
     ///
     /// It is not a microbenchmark for its own sake. The design of this feature
     /// rests on the claim that COMPUTE IS NOT THE CONSTRAINT and vertical space
-    /// is, and a claim like that decays silently: the obvious wrong
-    /// implementations (a `translate()` allocation per row, a per-row
-    /// `reverse_complement`, a `layout_no_wrap` per residue) are all still
-    /// correct on screen and all several times this cost.
+    /// is, and a claim like that decays silently.
+    ///
+    /// WHAT THIS TEST DOES NOT DO, stated here because it said the opposite
+    /// until 2026-12-17 and the opposite was not true. It claimed the marginal
+    /// cost stays "under a millisecond a frame", and that it "still catches
+    /// every shape the design rejected: a `translate()` allocation per row is
+    /// about 4x, a per-row `reverse_complement` about 10x, and a
+    /// `layout_no_wrap` per residue about 30x". Each of those five figures was
+    /// then measured rather than repeated. All five were wrong:
+    ///
+    /// ```text
+    /// shape, built into the paint path and measured here   plasmid ratio
+    ///   (baseline, nothing added)                          2.314 .. 3.306
+    ///   ep.protein(&read) per row per path                 3.190   3.206
+    ///   reverse_complement of the reading, per row/path    3.017   3.514
+    ///   layout_no_wrap per residue drawn                   2.568   2.939
+    ///   translate the WHOLE MOLECULE, once per row         3.019   3.508
+    ///   reverse_complement the whole molecule, per row     2.755   3.621
+    /// ```
+    ///
+    /// Every rejected shape lands inside the baseline's own spread. The reason
+    /// is in the fixture rather than in the shapes: `perf_app` gives every CDS
+    /// `every - 30` bases, so ~870 bp and ~290 residues, AND IT DOES SO IN BOTH
+    /// FIXTURES -- the genome differs by having 4,641 CDSs, not longer ones. Per
+    /// CDS work is therefore cheap everywhere, and even whole-molecule work is
+    /// 8 kb over about eleven visible rows here.
+    ///
+    /// THE GUARD WITH TEETH IS `the_track_costs_the_same_on_a_genome_as_on_a_
+    /// plasmid`, below. The same whole-molecule-per-row shape, measured there:
+    /// `the genome cost 1807.059 ms a frame against the plasmid's 10.851` --
+    /// 167x against its 5x bound. That is where a regression of this class is
+    /// caught, and this test should not be read as a second line of defence.
+    ///
+    /// SO WHAT IS LEFT HERE is the measurement itself and a bound on
+    /// catastrophe. Across thirteen readings on one machine the ratio ran
+    /// 2.314..3.306, and the bound is 5.0: about 50% above the worst of them
+    /// and above every rejected shape measured, so
+    /// it does not fail on a loaded runner, and it still fails if the track's
+    /// cost at plasmid scale doubles. The absolute number is the one that
+    /// matters for the design claim and `--nocapture` prints it: with the track
+    /// on, a frame is 7.6..9.2 ms in a DEBUG build, inside a 16.7 ms frame at
+    /// 60 Hz, which is the sense in which the track is a fraction of a frame.
+    ///
+    /// A RATIO is still what is asserted, so the assertion means the same thing
+    /// in a debug build as in a release one.
     ///
     /// Run with `--nocapture` for the numbers.
     #[test]
     fn the_track_costs_a_fraction_of_a_frame_at_plasmid_scale() {
         let ctx = test_ctx();
-        let mut app = perf_app(8_117, 900);
-        app.layout.aa_track = aa::TrackMode::Off;
-        app.layout.complement = Some(false);
-        app.layout.orf_track = false;
-        let off = frame_ms(&mut app, &ctx, 40);
+        // The MINIMUM of PERF_REPS runs per arm, each on its own app and its own
+        // context: see `best_frame_ms` for the failure that bought this.
+        let off = best_frame_ms(40, PERF_REPS, || {
+            let mut app = perf_app(8_117, 900);
+            app.layout.aa_track = aa::TrackMode::Off;
+            app.layout.complement = Some(false);
+            app.layout.orf_track = false;
+            app
+        });
+        let on = best_frame_ms(40, PERF_REPS, || {
+            let mut app = perf_app(8_117, 900);
+            app.layout.aa_track = aa::TrackMode::File;
+            app.layout.complement = Some(true);
+            app.layout.orf_track = false;
+            app
+        });
 
+        // A separate app for the premise and the row height, because the two
+        // measured above were consumed by their repetitions.
+        let mut app = perf_app(8_117, 900);
         app.layout.aa_track = aa::TrackMode::File;
         app.layout.complement = Some(true);
-        let on = frame_ms(&mut app, &ctx, 40);
+        app.layout.orf_track = false;
+        paint(&mut app, &ctx, window());
         let g = app.seq_grid.expect("painted");
         assert!(g.strips.aa_fwd > 0 && g.strips.aa_rev > 0, "the premise");
 
         eprintln!(
-            "PERF plasmid 8,117 bp / {} features: tracks off {off:.3} ms/frame, \
-             on {on:.3} ms/frame, marginal {:.3} ms; row_h {:.2} -> {:.2}",
+            "PERF plasmid 8,117 bp / {} features, best of {PERF_REPS}: tracks off \
+             {off:.3} ms/frame, on {on:.3} ms/frame, marginal {:.3} ms, ratio \
+             {:.3}x; row_h {:.2} -> {:.2}",
             app.document().unwrap().molecule().features.len(),
             on - off,
+            on / off,
             32.88,
             g.row_h
         );
-        // A RATIO, so this means the same thing in a debug build as in a
-        // release one. It still catches every shape the design rejected: a
-        // `translate()` allocation per row is about 4x, a per-row
-        // `reverse_complement` about 10x, and a `layout_no_wrap` per residue
-        // about 30x.
+        // 5.0 and not 2.5: the honest ratio runs 2.3..3.3, and 2.5 was
+        // satisfied only by the row-height confound described above. See the doc comment
+        // for the six shapes measured against this bound and why none of them
+        // is what it catches.
+        //
+        // PROVEN TO FAIL, and honestly labelled: no REALISTIC shape reaches
+        // this bound at plasmid scale, so what was watched failing is a
+        // CALIBRATION and not a regression -- six whole-molecule
+        // `reverse_complement`s per path per row, which reported `the track
+        // took the frame from 3.013 ms to 25.281 ms, a ratio of 8.390x`. One
+        // such call per path reaches only 3.523x and passes. That is the
+        // sensitivity this bound has: it fires when the track's plasmid-scale
+        // cost roughly doubles, and nothing short of that.
         assert!(
-            on < off * 2.5,
-            "the track took the frame from {off:.3} ms to {on:.3} ms"
+            on < off * 5.0,
+            "the track took the frame from {off:.3} ms to {on:.3} ms, a ratio of {:.3}x",
+            on / off
         );
     }
 
@@ -31004,6 +31116,28 @@ mod tests {
     /// residues would be about 1.3 million entries for a genome this size, and
     /// scanning every path per row instead of reading the row's own interval
     /// query would be 4,600 extent tests times forty rows every frame.
+    ///
+    /// PROVEN TO CATCH, 2026-12-17, and this is THE test that does. A
+    /// `reverse_complement` of the whole molecule, built into the track's paint
+    /// path and run once per visible row, was measured against both perf tests.
+    /// Its plasmid ratio was 2.755 and 3.621 against a baseline of 2.696..3.306
+    /// -- invisible, inside the noise, caught by nothing. Here it reported,
+    /// verbatim:
+    ///
+    /// ```text
+    /// PERF genome 4,641,652 bp / 4641 features: tracks off 7.396 ms/frame,
+    /// the genome cost 1807.059 ms a frame against the plasmid's 10.851
+    /// ```
+    ///
+    /// 167x against the 5x bound below. A regression of this class is caught
+    /// HERE and not at plasmid scale, because the fixture's CDSs are ~870 bp in
+    /// both molecules and only the molecule-sized work separates them --
+    /// `the_track_costs_a_fraction_of_a_frame_at_plasmid_scale` carries the five
+    /// shapes that were measured and the reason each is cheap there.
+    ///
+    /// The two arms here still share one app, which is the confound that made
+    /// the plasmid test meaningless, and it is left alone deliberately: this
+    /// bound has a 167x margin on the class it guards, where that one had none.
     ///
     /// Run with `--nocapture` for the numbers.
     #[test]
