@@ -160,7 +160,8 @@ impl Read {
             Ok(_) => CompareState::Running { rx, cancel },
             // A thread that will not start is not a read that does not place.
             Err(e) => CompareState::Failed(format!(
-                "this read was not compared: no worker thread could be started ({e}).                  Nothing about it was ruled out."
+                "this read was not compared: no worker thread could be started ({e}). \
+                    Nothing about it was ruled out."
             )),
         };
         self.compared_against = reference_len;

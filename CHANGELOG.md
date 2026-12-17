@@ -25,6 +25,89 @@ which.
 
 ## [Unreleased]
 
+A pass over how the window reads rather than what it computes: nothing here
+changes a number the program reports. Three things kept recurring. A control
+could be split in half by a line wrap and nobody would know. A gesture could
+exist and never be mentioned. And one object could have two names, in the same
+panel, a few pixels apart.
+
+### Added
+
+- **A `Find` item in the Molecule menu.** Ctrl+F has searched the open molecule
+  since 0.13, and off macOS — where there is no menu bar to name it — nothing
+  on screen said so. The item carries the chord and says what it searches: the
+  bases of this molecule, including the complement, which is a different
+  question from the file search in the Library tab.
+- **A way back from a zoomed map.** The magnification and a `Reset view` button
+  appear beside *Map* / *Gel* once the picture has been moved, and only then.
+  Scroll-to-zoom and drag-to-pan were already there with nothing to undo them
+  but a keystroke the picture had to have the keyboard for.
+- **A close button on each tab.** Until now the only mouse gesture that closed
+  a tab was a MIDDLE click, which is not a gesture a user finds; Ctrl+W was
+  named in no label or tooltip off macOS. The button's hover names both it and
+  the Ctrl+Shift+T that brings a tab back.
+- **The right-click menu is advertised.** There is exactly one context menu in
+  the application — on a feature row — and the phrase "right-click" appeared in
+  no label, tooltip or help page.
+- Tooltips in the Features row now also name the right-click, and the empty
+  side panel names what to do next: *Nothing open.* used to be the whole of it,
+  with no next step and no hint that the Library and Reads tabs answer with no
+  molecule at all.
+
+### Changed
+
+- **One name per object in the feature editor.** Its list of pieces was headed
+  *Spans* and grew rows from a `+ span` button while its own refusals numbered
+  those rows *"Segment 2 crosses the origin"* — and the `+ span` button's
+  tooltip said *"Multi-segment is the normal case"*, so the two names met
+  inside a single widget. Everything the panel shows now says *segment*, which
+  is what the type, the data model and the saved file already called it.
+- **One verb for adding a feature.** Three controls opened the feature editor
+  on nothing and each had its own name: `Molecule ▸ Add feature…`, the Features
+  row's `New…` and the selection bar's `New feature…`. `New` had to go: File ▸
+  New, Ctrl+N and the toolbar's New button all make a new MOLECULE, so a `New…`
+  in the Features list was one word for two different objects.
+- **The proposals panel no longer describes rows that are not there.** With
+  nothing matched it printed *"These are suggestions … each one carries where
+  it came from"* directly above *"Nothing in this molecule matched a record in
+  the database"*. The note about what the database does NOT hold stays at every
+  count, because that is when an empty result is most likely to be read as a
+  fact about the molecule.
+- The find box and the two oligo boxes are monospaced, like the sequence they
+  are compared against; temperatures in the primer panel carry `°C`; the
+  Primers tab's oligo concentration is labelled as such instead of colliding
+  with the sequence box beside it.
+- The help and feature-editor windows open over the panel they belong to and
+  are bounded by the window rather than by an assumed 768-pixel screen.
+
+### Fixed
+
+- **A control could be cut in half by a line wrap.** The sequence size control
+  — `A−`, the point size, `A+` — wrapped between its own parts at 95 of 280
+  panel widths measured, leaving a bare `A+` on a line of its own. Tabs could
+  split from their close buttons the same way. Both now move to the next line
+  whole, and the room left on a line is read off `available_rect_before_wrap`:
+  `Ui::available_width()` reports the width AFTER a wrap on a wrapping layout,
+  so a guard written against it never fires. Measured: 284.00 at every width of
+  the sweep, against 17.34 actually left on the line.
+- **Thirty-two runaway gaps in user-visible text**, from `\` line
+  continuations dropped out of wrapped string literals, which render as the
+  source file's own indentation inside a sentence. Eleven tooltips across four
+  modules. A test now scans every string literal in the GUI's production source
+  and tells `"a \ is missing"` apart from `"the spaces are the content"` by
+  the one byte that distinguishes them.
+- **A key handler that could not run.** The plasmid map released the keyboard
+  on Escape with `response.surrender_focus()` inside its focused branch — and
+  egui clears focus in `begin_pass`, before any of that code, so on the frame
+  carrying the press `has_focus()` is already false and the branch is skipped.
+  Escape still releases the map; egui releases it. The line is gone and a test
+  watches the behaviour, because the guarantee now rests entirely on egui.
+- **A release that fails after its artefacts are built can be re-run.** The
+  publish step attaches to a release that already exists on the tag instead of
+  failing with *"a release with the same tag name already exists"*, which is
+  what 0.15.0 did: four build jobs succeeded and the release page was left
+  empty, and re-running the failed job could not fix it.
+
 ## [0.15.0] - 2026-12-17
 
 One question, asked the way a bench asks it: *I want alanine at residue 44 —

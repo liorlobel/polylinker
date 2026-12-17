@@ -364,6 +364,12 @@ pub fn features(
             ),
         );
         f.set_qualifier(
+            // `C`, not `°C`, and deliberately: this string is written
+            // into a GenBank file that leaves the app, and every other
+            // qualifier Polylinker writes is ASCII. The panel on screen says
+            // `°C` -- see `results` below -- because nothing downstream
+            // reads it. Same split as `pl tm`, which prints `54C` where the
+            // primer panel prints `54 °C`.
             "note",
             format!(
                 "Tm {:.1} C over the {} nt annealed footprint only; {}",
@@ -520,18 +526,23 @@ fn body(ui: &mut Ui, panel: &mut Panel, seq: &[u8], dark: bool) {
                 enzyme_picker(ui, "pl-design-t3", &mut panel.tail3, "reverse");
             });
             ui.label("Spacer");
-            ui.add(egui::TextEdit::singleline(&mut panel.spacer).desired_width(120.0))
-                .on_hover_text(
-                    "Bases 5' of the added site. None by default; many enzymes cut a site \
-                     at the very end of a fragment poorly.",
-                );
+            ui.add(
+                egui::TextEdit::singleline(&mut panel.spacer)
+                    .desired_width(120.0)
+                    // Bases. Monospace, like every other sequence box.
+                    .font(egui::TextStyle::Monospace),
+            )
+            .on_hover_text(
+                "Bases 5' of the added site. None by default; many enzymes cut a site \
+                 at the very end of a fragment poorly.",
+            );
             ui.end_row();
         });
 
     ui.add_space(4.0);
     ui.checkbox(&mut panel.rt, "RT-PCR / qPCR preset")
         .on_hover_text(
-            "Sets mode within, product 70-150 bp (optimum 100), dTm 2.0 C and length \
+            "Sets mode within, product 70-150 bp (optimum 100), dTm 2.0 °C and length \
              up to 25. Unticking puts your own numbers back.",
         );
     if panel.rt {
@@ -617,8 +628,14 @@ fn results(ui: &mut Ui, panel: &mut Panel, r: &Report, pal: &crate::theme::Palet
         .show(ui, |ui| {
             for (i, p) in r.pairs.iter().enumerate() {
                 let open = panel.expanded == Some(i);
+                // Two-space gutters, not three, and all three temperatures
+                // carry the unit. A row of typical values is 60 monospace
+                // characters either way: three gutters lost two characters
+                // each, which pays for `°C` twice over and for the unit
+                // `dTm` never had -- a bare number beside two `°C` reads
+                // as a ratio, and it is a temperature.
                 let head = format!(
-                    "{:>2}   penalty {:.2}   {} bp   F {:.1}C   R {:.1}C   dTm {:.1}",
+                    "{:>2}  penalty {:.2}  {} bp  F {:.1} °C  R {:.1} °C  dTm {:.1} °C",
                     i + 1,
                     p.penalty,
                     crate::fmt_int(p.product_bp),
@@ -659,7 +676,7 @@ fn results(ui: &mut Ui, panel: &mut Panel, r: &Report, pal: &crate::theme::Palet
                             );
                             ui.label(
                                 RichText::new(format!(
-                                    "{}..{} ({})  {:.1}C  {:.1}% GC",
+                                    "{}..{} ({})  {:.1} °C  {:.1}% GC",
                                     pr.start,
                                     pr.end,
                                     pr.side.as_str(),
