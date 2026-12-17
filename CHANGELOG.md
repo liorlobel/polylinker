@@ -25,6 +25,35 @@ which.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-17
+
+**This release does not change the program.** Nothing in it alters a number
+Polylinker reports, a file it reads or writes, or anything on screen; a 0.16.1
+binary behaves exactly as a 0.16.0 one does. It exists because the work since
+0.16.0 was all in the tests and the gate, and this file is read by people
+deciding whether to accept an update -- so saying "nothing, and here is what
+that means" is the honest entry, and more useful than an empty one or a list of
+internal changes dressed up as improvements. If you are on 0.16.0 there is no
+reason to move.
+
+### Changed
+
+- **The perf tests print their measurements on a passing run.** Four tests time
+  something -- the ORF scan, the two amino-acid-track frame costs, the donor
+  clone -- and none of those numbers had ever reached a CI log, because each was
+  captured twice: the test harness withholds a passing test's output, and the
+  gate kept it and printed it only on failure. So a green gate recorded the
+  verdict of every performance bound and never the number behind it, and the
+  only reading anybody had seen was one from a run that went red. The gate now
+  forwards them, and the first readings ever taken from a passing run put the
+  amino-acid track at 1.53x a frame on Linux, 2.38x on macOS and 2.54x on
+  Windows, against a bound of 5.
+- **That track's own perf test now compares two comparable things.** Its two
+  arms laid out a different number of text rows, so what it measured was how
+  expensive text layout is on the machine rather than what the track costs --
+  which is why it read 6.34x on macOS and failed a bound Linux passed. Both arms
+  carry the same rows now and each is the best of three fresh runs.
+
 ## [0.16.0] - 2026-12-17
 
 A pass over how the window reads rather than what it computes: nothing here
@@ -4328,7 +4357,8 @@ First public release.
 - **No manifest signature.** `SHA256SUMS.txt` shipped unsigned, so the release
   page proved integrity and not origin. Added in 0.1.2.
 
-[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/liorlobel/polylinker/releases/tag/v0.16.1
 [0.16.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.16.0
 [0.15.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.15.0
 [0.14.0]: https://github.com/liorlobel/polylinker/compare/v0.13.7...eb27116fd2719afd829538c7a95de8459c9f629d
