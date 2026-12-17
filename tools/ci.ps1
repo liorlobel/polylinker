@@ -339,6 +339,32 @@ function CargoTest {
                'A name filter that matches nothing is the usual cause -- check the test has not been renamed.')
     }
     Write-Host ("        {0} test(s) ran" -f $ran) -ForegroundColor DarkGray
+
+    # AND THE MEASUREMENTS IT TOOK, which this function used to swallow.
+    #
+    # Four tests in `bins/pl-gui` time something and print a `PERF ` record --
+    # the ORF scan, the two amino-acid-track frame costs, the donor clone.
+    # Every one of those numbers was invisible in CI, because it is captured
+    # TWICE: libtest withholds a passing test's output, and this function keeps
+    # $out and writes it only when the exit code is non-zero. So a green gate
+    # recorded the verdict of each perf bound and never the number behind it --
+    # "under 5.0x" rather than "2.1x" -- and the one measurement anybody has
+    # actually seen, the 6.339x that sent the plasmid test back to the bench,
+    # was seen only because that run went red. A bound whose margin nobody can
+    # read is the shape of a check that cannot fail.
+    #
+    # The caller opens the capture (`--show-output` for passing tests, or
+    # `--nocapture`); this loop is what gets it into the log. One without the
+    # other does nothing, which is why pl-gui's
+    # `the_perf_measurements_reach_the_log_on_a_passing_run` pins both halves.
+    #
+    # LINE-ORIENTED, so a record must be one line. Two of the four carried an
+    # embedded newline and arrived here in halves -- the genome record lost its
+    # `on ... ratio` clause, which is the whole of what it measures. That test
+    # pins this too.
+    foreach ($line in $out) {
+        if ("$line" -match '^PERF ') { Write-Host ("        {0}" -f "$line") -ForegroundColor DarkGray }
+    }
     $global:LASTEXITCODE = 0
 }
 
@@ -400,7 +426,24 @@ Step 'rustfmt'  { cargo fmt --all --check }
 Step 'clippy'   { cargo clippy --workspace --all-targets -- -D warnings }
 
 Write-Host "`ntests" -ForegroundColor Cyan
-Step 'unit tests'    { cargo test --workspace --lib --bins }
+# `CargoTest` rather than a bare `cargo test`, and `--show-output` rather than
+# nothing, so that the `PERF ` records this run measures reach the log on a PASS
+# and not only on a failure. `CargoTest` adds the ran-count assertion as well,
+# which this step did not have.
+#
+# `--show-output` and not `--nocapture`: both open libtest's capture, but
+# `--nocapture` interleaves output across test threads while `--show-output`
+# groups each test's under its own header, after the run. Measured on this
+# workspace: it adds 16 captured-output sections to a 4,061-line log, five of
+# them the records wanted.
+#
+# `.github/workflows/ci.yml` runs this same command and deliberately does NOT
+# take the flag. Its `test` legs invoke cargo directly, with nothing filtering
+# the output, so `--show-output` would print the panic text of every passing
+# `#[should_panic]` test into the log -- two in `pl-features::annotate` alone,
+# reading exactly like a crash. The three gate legs cover every platform the
+# `test` legs do and filter to the records, so the numbers are reported once.
+Step 'unit tests'    { CargoTest --workspace --lib --bins '--' --show-output }
 Step 'release build' { cargo build --workspace --release }
 # pl-fileio's integration targets, ALL of them, corpus or no corpus.
 #
