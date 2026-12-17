@@ -31020,6 +31020,10 @@ mod tests {
     ///   reverse_complement the whole molecule, per row     2.755   3.621
     /// ```
     ///
+    /// (Those eight readings are against the ORIGINAL denominator, before the
+    /// change described below. They are comparable with each other, which is
+    /// what the conclusion rests on.)
+    ///
     /// Every rejected shape lands inside the baseline's own spread. The reason
     /// is in the fixture rather than in the shapes: `perf_app` gives every CDS
     /// `every - 30` bases, so ~870 bp and ~290 residues, AND IT DOES SO IN BOTH
@@ -31033,15 +31037,39 @@ mod tests {
     /// 167x against its 5x bound. That is where a regression of this class is
     /// caught, and this test should not be read as a second line of defence.
     ///
+    /// THE DENOMINATOR HAD TO CARRY TEXT TOO, and macOS is what proved it. With
+    /// the honest estimator but the original arms -- track off AND complement
+    /// off -- the ratio was 2.314..3.306 on Linux and `off 2.306 ms -> on
+    /// 14.615 ms`, a ratio of 6.339, on the macOS leg of the gate. Not noise:
+    /// `off` was FASTER there and `on` nearly twice as slow. The arms were not
+    /// comparable, because the `off` arm lays out ONE text row per screen row
+    /// and the `on` arm FOUR -- bases, complement, and a residue lane per
+    /// strand -- so their ratio measured how expensive text layout is on the
+    /// machine relative to everything else in a frame, which is a property of
+    /// the platform and not of this feature.
+    ///
+    /// The complement row is therefore ON IN BOTH ARMS: two text rows against
+    /// four, so the platform's cost per row largely cancels and what is left is
+    /// what the TRACK adds. On Linux that reads 1.703..2.852 over thirteen
+    /// runs, clustered near 2.0, the excursions landing when the machine had a
+    /// build running beside the test. The macOS numbers above predict the same: they imply about
+    /// 3.3 ms a text row and about 0.5 ms of everything else, so two rows
+    /// against four is 7.1 against 13.7 -- a ratio near 1.9. That prediction is
+    /// what the macOS leg of the gate tests; if it is wrong, the ratio is not
+    /// portable at all and the assertion should go, leaving the printed
+    /// measurement and the genome test's guard.
+    ///
     /// SO WHAT IS LEFT HERE is the measurement itself and a bound on
-    /// catastrophe. Across thirteen readings on one machine the ratio ran
-    /// 2.314..3.306, and the bound is 5.0: about 50% above the worst of them
-    /// and above every rejected shape measured, so
-    /// it does not fail on a loaded runner, and it still fails if the track's
-    /// cost at plasmid scale doubles. The absolute number is the one that
+    /// catastrophe at 5.0: about 75% above the worst of those thirteen readings
+    /// and well above the predicted macOS figure, while still below the
+    /// calibration that was watched failing. Tight was the wrong instinct here
+    /// -- this bound catches no realistic shape at all, the genome test does,
+    /// so margin against a loaded runner is worth more than sensitivity this
+    /// test cannot deliver. The absolute number is the one that
     /// matters for the design claim and `--nocapture` prints it: with the track
-    /// on, a frame is 7.6..9.2 ms in a DEBUG build, inside a 16.7 ms frame at
-    /// 60 Hz, which is the sense in which the track is a fraction of a frame.
+    /// on, a frame is 7.4..8.2 ms on Linux and 14.6 ms on macOS, both DEBUG
+    /// builds and both inside a 16.7 ms frame at 60 Hz, which is the sense in
+    /// which the track is a fraction of a frame.
     ///
     /// A RATIO is still what is asserted, so the assertion means the same thing
     /// in a debug build as in a release one.
@@ -31055,7 +31083,11 @@ mod tests {
         let off = best_frame_ms(40, PERF_REPS, || {
             let mut app = perf_app(8_117, 900);
             app.layout.aa_track = aa::TrackMode::Off;
-            app.layout.complement = Some(false);
+            // COMPLEMENT ON IN BOTH ARMS. See the doc comment: with it off the
+            // denominator lays out one text row per screen row and the
+            // numerator four, so the ratio measures how expensive text layout
+            // is on the machine rather than what the track adds.
+            app.layout.complement = Some(true);
             app.layout.orf_track = false;
             app
         });
@@ -31087,19 +31119,21 @@ mod tests {
             32.88,
             g.row_h
         );
-        // 5.0 and not 2.5: the honest ratio runs 2.3..3.3, and 2.5 was
-        // satisfied only by the row-height confound described above. See the doc comment
-        // for the six shapes measured against this bound and why none of them
-        // is what it catches.
+        // 5.0, against a measured 1.703..2.852 with both arms carrying the
+        // complement row. The same number as the previous bound and arrived at
+        // differently: 2.5 was satisfied only by the row-height confound, and
+        // the first 5.0 was set against the asymmetric denominator that made
+        // this ratio a measurement of the platform rather than of the track.
+        // See the doc comment for both.
         //
         // PROVEN TO FAIL, and honestly labelled: no REALISTIC shape reaches
         // this bound at plasmid scale, so what was watched failing is a
         // CALIBRATION and not a regression -- six whole-molecule
         // `reverse_complement`s per path per row, which reported `the track
-        // took the frame from 3.013 ms to 25.281 ms, a ratio of 8.390x`. One
-        // such call per path reaches only 3.523x and passes. That is the
-        // sensitivity this bound has: it fires when the track's plasmid-scale
-        // cost roughly doubles, and nothing short of that.
+        // took the frame from 3.808 ms to 23.138 ms, a ratio of 6.076x`. One
+        // such call per path reaches 2.485x and passes. That is the sensitivity
+        // this bound has: it fires when the track's plasmid-scale cost roughly
+        // doubles, and nothing short of that.
         assert!(
             on < off * 5.0,
             "the track took the frame from {off:.3} ms to {on:.3} ms, a ratio of {:.3}x",
