@@ -138,7 +138,22 @@ pub const DELETE: &str = "×";
 ///
 /// Chosen so the footer is still on a 768 pt screen with the window at its
 /// default position. See `body` for what happened without it.
+///
+/// **AND 768 IS NOT THIS APPLICATION'S MINIMUM.** `MIN_WINDOW` is 560 pt tall,
+/// and 460 here plus the header labels, the separator and the footer row
+/// exceeds it — so on a window the app itself permits, the Save/Cancel/Delete
+/// row this constant exists to protect was pushed off the bottom anyway. It is
+/// now a CEILING rather than the whole rule: `body` takes the smaller of it and
+/// the room actually left, and `show` clamps the window so that room is finite.
 const BODY_MAX_H: f32 = 460.0;
+
+/// What `body` keeps below the scrolling part so the footer survives.
+///
+/// Measured rather than guessed, at the ported theme's values: `add_space(6)`
+/// plus `ui.separator()` (a 6 pt line between two `item_spacing.y` of 6) plus
+/// one button row (`TextStyle::Button` at 14 pt with `button_padding.y` 4 above
+/// and below) = 42.
+const FOOTER_H: f32 = 42.0;
 
 /// How much room one qualifier value gets before it scrolls inside its own box.
 ///
@@ -593,7 +608,7 @@ impl Panel {
 
         if self.segments.is_empty() {
             out.push(
-                "A feature has to annotate somewhere — give it at least one span, or delete \
+                "A feature has to annotate somewhere — give it at least one segment, or delete \
                  the feature instead."
                     .into(),
             );
@@ -705,9 +720,9 @@ impl Panel {
         if self.segments.len() > 1 {
             if let Some(i) = self.segments.iter().position(|r| r.wraps) {
                 out.push(format!(
-                    "Segment {} crosses the origin and is not this feature's only span. GenBank \
+                    "Segment {} crosses the origin and is not this feature's only segment. GenBank \
                      can only spell a crossing as the last two parts of a join(...), so on the \
-                     next .gb open this feature reads as one long span from base 1. .dna keeps \
+                     next .gb open this feature reads as one long segment from base 1. .dna keeps \
                      it.",
                     i + 1
                 ));
@@ -850,7 +865,7 @@ impl Panel {
     /// typed or clicked?
     ///
     /// A set membership and not an index comparison, deliberately: rows can be
-    /// added, removed and reordered, and a `+ span` inherits its neighbour's
+    /// added, removed and reordered, and a `+ segment` inherits its neighbour's
     /// colour, so "the colour that was at row 2" is not a stable question. Every
     /// colour the incoming feature carried is grandfathered; anything else has
     /// to be readable.
@@ -908,7 +923,11 @@ impl Panel {
 
     fn title(&self) -> String {
         match self.index {
-            Some(i) => format!("Feature {i}"),
+            // ONE-BASED. `index` is the position in `Molecule::features`, so
+            // the first feature in the file opened a window titled
+            // "Feature 0" -- in a panel that tells the user, three fields
+            // down, "coordinates start at 1, so there is no base 0".
+            Some(i) => format!("Feature {}", i + 1),
             None => "New feature".into(),
         }
     }
@@ -970,6 +989,7 @@ pub fn show(
     ctx: &egui::Context,
     panel: &mut Panel,
     sel: Option<(u64, u64, bool)>,
+    home: egui::Pos2,
     dark: bool,
 ) -> bool {
     let mut open = true;
@@ -980,6 +1000,17 @@ pub fn show(
         .collapsible(false)
         .resizable(true)
         .default_width(560.0)
+        // See `App::panel_home`. Without it egui memoises the position from the
+        // available rect of the frame the window is FIRST shown in -- a frame on
+        // which the panels are not laid out yet -- and the window opens across
+        // the toolbar, over New, Open, Save, Undo and Redo. `clone`, `design`
+        // and `mutate` were fixed when `panel_home` was introduced; this window
+        // and Help were the two the sweep missed.
+        .default_pos(home)
+        // And a ceiling on the whole window, which is what makes `BODY_MAX_H`'s
+        // promise true at the app's own minimum rather than only on the 768 pt
+        // screen its comment was written against. See `BODY_MAX_H`.
+        .max_height((ctx.content_rect().bottom() - home.y - 16.0).max(240.0))
         .open(&mut open)
         .show(ctx, |ui| body(ui, panel, sel, dark));
     open && !panel.close
@@ -1028,7 +1059,12 @@ fn body(ui: &mut Ui, panel: &mut Panel, sel: Option<(u64, u64, bool)>, dark: boo
         // Salted with the open count, so each open gets a fresh scroll state.
         // See `Panel::generation` for what a remembered offset looked like.
         .id_salt(("pl-feature-body", panel.generation))
-        .max_height(BODY_MAX_H)
+        // The smaller of the ceiling and what is actually left under this
+        // window's own clamp, less the footer below. A fixed `BODY_MAX_H` is
+        // right on a tall screen and wrong at `MIN_WINDOW`, where it asks for
+        // more room than the window has and spends the difference on the
+        // footer. See `BODY_MAX_H` and `FOOTER_H`.
+        .max_height(BODY_MAX_H.min((ui.available_height() - FOOTER_H).max(FOOTER_H)))
         .auto_shrink([false, true])
         .show(ui, |ui| {
             scalars(ui, panel, &pal);
@@ -1255,7 +1291,7 @@ fn swatch(ui: &mut Ui, name: &str, hex: &str, on: bool) -> egui::Response {
 }
 
 fn segments(ui: &mut Ui, panel: &mut Panel, sel: Option<(u64, u64, bool)>, pal: &Palette) {
-    ui.label(RichText::new("Spans").color(pal.ink2));
+    ui.label(RichText::new("Segments").color(pal.ink2));
     let n = panel.span;
     let circular = panel.circular;
     let mut remove = None;
@@ -1335,7 +1371,7 @@ fn segments(ui: &mut Ui, panel: &mut Panel, sel: Option<(u64, u64, bool)>, pal: 
                         .checkbox(&mut r.wraps, "crosses origin")
                         .on_hover_text(
                             "Two coordinates on a circle name two arcs, and no ordering of the \
-                             pair says which. Ticked, this span runs from the first number \
+                             pair says which. Ticked, this segment runs from the first number \
                              forwards through base 1 to the second. Clicking swaps them, so \
                              clicking twice puts them back.",
                         )
@@ -1355,7 +1391,11 @@ fn segments(ui: &mut Ui, panel: &mut Panel, sel: Option<(u64, u64, bool)>, pal: 
                         .color(pal.muted),
                 );
                 ui.checkbox(&mut r.translated, "aa").on_hover_text(
-                    "Draws the amino-acid track under this segment in the Sequence tab \n                         (Show > from file), whatever the feature's kind — the feature \n                         needs a strand, because a reading has a direction. It is \n                         round-tripped through .dna; GenBank has no way to record it and \n                         a .gb save loses it silently.",
+                    "Draws the amino-acid track under this segment in the Sequence tab \n \
+                        (Show > from file), whatever the feature's kind — the feature \n \
+                        needs a strand, because a reading has a direction. It is \n \
+                        round-tripped through .dna; GenBank has no way to record it and \n \
+                        a .gb save loses it silently.",
                 );
                 if panel.color == ColorMode::PerSegment {
                     // `add_sized`, NOT `desired_width` — the same trap, in the
@@ -1408,9 +1448,9 @@ fn segments(ui: &mut Ui, panel: &mut Panel, sel: Option<(u64, u64, bool)>, pal: 
                     ui.add_enabled_ui(rows > 1, |ui| {
                         if ui
                             .small_button(DELETE)
-                            .on_hover_text("remove this span")
+                            .on_hover_text("remove this segment")
                             .on_disabled_hover_text(
-                                "A feature must cover at least one span — delete the feature \
+                                "A feature must cover at least one segment — delete the feature \
                                  instead.",
                             )
                             .clicked()
@@ -1449,7 +1489,7 @@ fn segments(ui: &mut Ui, panel: &mut Panel, sel: Option<(u64, u64, bool)>, pal: 
 
     ui.horizontal(|ui| {
         if ui
-            .button("+ span")
+            .button("+ segment")
             .on_hover_text(
                 "Multi-segment is the normal case, not an edge: a spliced CDS, a fusion, or a \
                  CDS whose signal peptide is drawn apart from the rest.",
@@ -1521,7 +1561,14 @@ fn qualifiers(ui: &mut Ui, panel: &mut Panel, pal: &Palette) {
     let mut remove = None;
     let mut move_up = None;
     egui::Grid::new("pl-feature-quals")
-        .num_columns(5)
+        // FOUR, and it said five. The row body emits exactly four cells -- the
+        // key box, the `= value`/`flag` choice, the value, and the up/delete
+        // pair -- and egui gives the remaining width to the cell it believes is
+        // last (`Grid::is_last_column`, `Some(col + 1) == num_columns`). At five
+        // no cell was ever the last one, so every row reserved a phantom
+        // column's `min_cell_size.x` plus one `spacing.x` down the right-hand
+        // side and no cell grew to fill the table.
+        .num_columns(4)
         .spacing([8.0, 4.0])
         .striped(true)
         .show(ui, |ui| {
@@ -2052,7 +2099,7 @@ mod tests {
             .any(|x| x.contains("crosses the origin")));
     }
 
-    /// PROVEN TO FAIL against the working code as delivered: `+ span` seeded the
+    /// PROVEN TO FAIL against the working code as delivered: `+ segment` seeded the
     /// new row at `previous.end`, so on the SacB-shaped fixture (…201..260) it
     /// produced `260..260` and the form immediately warned "Segments 2 and 3
     /// overlap at 260..260" — about a row it had just written itself, on the

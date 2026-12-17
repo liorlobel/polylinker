@@ -243,6 +243,18 @@ four archives and the two MSIs, **signs it**, renders `tools/release-notes.md`,
 and calls `gh release create --verify-tag`. `gh` is preinstalled on the runner, so
 no third-party action is in the trust path.
 
+**If that job fails, re-run it.** Since v0.15.0 the publish step attaches to a
+release that already exists rather than refusing to start, so **Re-run failed
+jobs** in the Actions UI is the remedy and not a second copy of the same error.
+Before that it was not: `gh release create` refuses a tag that anything already
+occupies, so a publish that failed after creating the release -- or a tag
+someone had already made a release for by hand -- could never be retried, and
+the archives sat finished on the run while `/releases/latest/download/` answered
+404. The retry sets the title and notes the same way and uploads with
+`--clobber`, so it converges on the release a first-time success would have
+produced. `--verify-tag` stays on the create path; a release cannot exist
+without a tag, so the upload path cannot invent one.
+
 ### The manifest is signed
 
 `SHA256SUMS.txt.sig` is 64 raw bytes: an Ed25519 signature over

@@ -553,6 +553,36 @@ struct View {
     pan: egui::Vec2,
 }
 
+/// Where the pan-and-zoom lives, named once.
+///
+/// **A FIXED id, where this was `ui.id().with("map-view")`.** Two places read
+/// it now: this pane, which owns the gestures, and the Map/Gel strip above it,
+/// which reports the magnification and offers the way back to fit. Derived
+/// from the drawing `Ui`'s own id it was reachable only from inside `show`,
+/// and the strip is laid out in a different `Ui` -- so the choice is between a
+/// stable name and threading the state up through the caller. There is exactly
+/// one map, so it gets one name.
+pub fn view_id() -> egui::Id {
+    egui::Id::new("pl-map-view")
+}
+
+/// The map's magnification when it is NOT at fit, and `None` when it is.
+///
+/// The question the strip asks is "is there anything to reset", and that is not
+/// "is the zoom 1.0": a map dragged sideways at 1.0x is just as lost as one
+/// zoomed in, and `0` is the only way back from either. So the whole `View` is
+/// compared, and the zoom is what gets reported because it is the number a
+/// reader can act on.
+pub fn off_fit(ctx: &egui::Context) -> Option<f32> {
+    let v: View = ctx.data(|d| d.get_temp(view_id())).unwrap_or_default();
+    (v != View::default()).then_some(v.zoom)
+}
+
+/// Put the map back to fit. What the `0` key does, from a control.
+pub fn reset_view(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(view_id(), View::default()));
+}
+
 impl Default for View {
     fn default() -> Self {
         View {
@@ -792,8 +822,9 @@ pub fn show(
     // `Sense::click()` is `CLICK | FOCUSABLE`, which is exactly what was refused
     // before: the map is now in the tab order because it now has keys worth
     // reaching. Arrow keys step feature to feature around the molecule, Home and
-    // End go to the first and last, Enter and Space select, Escape hands the
-    // focus back. `map_keys` below is the whole of it.
+    // End go to the first and last, Enter and Space select. `map_keys` below is
+    // the whole of it; Escape hands the focus back, but egui is what does that
+    // and this module does not -- see the focused branch in `show`.
     //
     // The two conditions the old comment set are both met, and neither is
     // incidental. First, the map has keyboard behaviour, so the focus it takes
@@ -828,7 +859,7 @@ pub fn show(
     // without every caller having to thread it through, and a document that is
     // closed and reopened should be back at fit rather than wherever its last
     // reader left the wheel.
-    let view_id = ui.id().with("map-view");
+    let view_id = view_id();
     let mut view: View = ui.data(|d| d.get_temp(view_id)).unwrap_or_default();
 
     // The wheel zooms about the cursor; a drag pans. Both only when the pointer
@@ -929,9 +960,19 @@ pub fn show(
             // move only the one under the cursor.
             out.scroll_to = Some(next);
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            response.surrender_focus();
-        }
+        // NO ESCAPE HANDLER HERE, and the absence is measured rather than
+        // forgotten. Until this change this branch ended with
+        // `response.surrender_focus()` on Escape, which CANNOT RUN: egui clears
+        // the focus in `begin_pass`, before any of this frame's code, so on the
+        // frame that carries the press `has_focus()` is already false and this
+        // branch is never entered. Measured on the real widget with the ring
+        // focused: `has_focus=false esc=true` on the Escape frame, against
+        // `has_focus=true esc=false` on the frame before it.
+        //
+        // Escape does still release the map. egui releases it, and
+        // `escape_releases_the_map_and_egui_is_what_releases_it` watches that,
+        // because the user's way out now rests entirely on egui's behaviour
+        // and not on any line in this file.
         // Painted last so it sits over the ring, and inset by a pixel so it
         // reads as a frame around the map rather than a border on the panel.
         painter.rect_stroke(
@@ -4280,7 +4321,7 @@ mod tests {
     /// sense was narrowed to `Sense::CLICK` and this test pinned it there.
     ///
     /// The condition that made it right is gone. The map now answers the arrow
-    /// keys, Home, End, Enter and Escape, so the focus it takes is spent rather
+    /// keys, Home, End, Enter and Space, so the focus it takes is spent rather
     /// than stranded — and withholding focus from a widget that HAS keyboard
     /// behaviour is the accessibility gap the WCAG 2.2 AA pass left open, since
     /// `docs/PLAN.md` scoped *full keyboard operation* and the map was the one
@@ -4338,9 +4379,81 @@ mod tests {
         assert!(
             ctx.memory(|m| m.focused()).is_some(),
             "Tab did not reach the map. It answers the arrow keys, Home, End, \
-             Enter and Escape, and a widget with keyboard behaviour that cannot \
+             Enter and Space, and a widget with keyboard behaviour that cannot \
              be reached from the keyboard is the accessibility gap this change \
              exists to close"
+        );
+    }
+
+    /// Escape releases the map's focus, and egui is what releases it.
+    ///
+    /// Until this test's change `show` ended its focused branch with
+    /// `response.surrender_focus()` on Escape. That line could not run: egui
+    /// clears the focus in `begin_pass`, so on the frame carrying the press
+    /// `has_focus()` is already false and the branch is skipped. Measured on
+    /// the real widget with the ring focused -- `has_focus=false esc=true` on
+    /// the Escape frame, `has_focus=true esc=false` on the frame before it.
+    ///
+    /// So the way out of the map is real, but it belongs to egui rather than to
+    /// this module, and nothing here would notice if a later egui stopped doing
+    /// it. This test is that notice.
+    ///
+    /// It is deliberately NOT a test that the handler is gone: putting the
+    /// handler back would not change this outcome, which is the whole finding.
+    #[test]
+    fn escape_releases_the_map_and_egui_is_what_releases_it() {
+        let mol = forward(&[(400, 1_400)]);
+        let ctx = crate::test_ctx();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let base = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        let render = |input: egui::RawInput| {
+            let _ = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        show(
+                            ui,
+                            &mol,
+                            "fixture",
+                            &[],
+                            None,
+                            None,
+                            None,
+                            None,
+                            pl_enzymes::EnzymeSet::All,
+                            None,
+                            &[],
+                        );
+                    });
+            });
+        };
+        let press = |key| egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..base.clone()
+        };
+        render(base.clone());
+        render(press(egui::Key::Tab));
+        assert!(
+            ctx.memory(|m| m.focused()).is_some(),
+            "Tab did not reach the map, so this test never got to its subject"
+        );
+        render(press(egui::Key::Escape));
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            None,
+            "Escape left the keyboard in the map. The arrow keys stay captured \
+             and `sequence_keys` stays stood down, with no way out but the \
+             mouse -- and this module no longer has a handler of its own to \
+             fall back on"
         );
     }
 

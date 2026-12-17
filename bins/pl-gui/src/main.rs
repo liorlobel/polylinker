@@ -511,6 +511,18 @@ pub(crate) fn test_ctx() -> egui::Context {
 /// the fallback chain has no Hack in it. It rendered as a tofu box. `strand_word`
 /// exists for the same reason one family up.
 pub const MOLECULE_MENU: &str = "Molecule";
+/// The item in [`MOLECULE_MENU`] that opens the find bar.
+///
+/// **"Find", with no ellipsis and no qualifier, and both halves are decided
+/// elsewhere.** No ellipsis because this opens the in-window find BAR and no
+/// window of any kind -- `menu.rs` argues that out where the native item is
+/// declared, and the two must not disagree. No qualifier ("Find bases", "Find
+/// in this molecule") for the same reason: the macOS menu bar already carries
+/// an item called `Find` on the same command, and a toolbar menu offering a
+/// differently worded one is the second answer `menu.rs` exists to stop. What
+/// distinguishes it from the Library tab's folder search is said on hover,
+/// where there is room to say it.
+pub const FIND_ITEM: &str = "Find";
 /// The item in [`MOLECULE_MENU`] that renumbers the plasmid.
 pub const SET_ORIGIN_ITEM: &str = "Set origin at selected feature";
 /// The item in [`MOLECULE_MENU`] that opens the feature editor on nothing.
@@ -519,6 +531,12 @@ pub const SET_ORIGIN_ITEM: &str = "Set origin at selected feature";
 /// literal in the menu and another in a test drift apart the first time the
 /// wording is improved.
 pub const ADD_FEATURE_ITEM: &str = "Add feature…";
+/// What to do when nothing is open, in one sentence.
+///
+/// Shared by the status bar and the side panel's empty tab, because they are
+/// the same sentence in two places and the status bar had the better wording.
+/// "here" is the window: a drop is taken anywhere on it.
+pub const OPEN_HINT: &str = "Open a .dna, GenBank or FASTA file, or drop one here";
 /// The item in [`MOLECULE_MENU`] that opens the feature editor on the selection.
 pub const EDIT_FEATURE_ITEM: &str = "Edit selected feature…";
 /// The item in [`MOLECULE_MENU`] that cuts and religates.
@@ -770,6 +788,109 @@ fn text_width(ui: &Ui, s: &str, size: f32) -> f32 {
         )
         .size()
         .x
+}
+
+/// The colour swatch that leads a row in the Features list.
+///
+/// Named because its width is also the Features list's hanging indent, and the
+/// two were two numbers: 9.0 here and a hand-computed `17.0` there. See
+/// [`indent_under_swatch`].
+const SWATCH: egui::Vec2 = egui::vec2(9.0, 13.0);
+
+/// The annotation-proposal row's lead button.
+///
+/// A constant because [`indent_under_button`] measures this exact string: a
+/// relabelled button against an unchanged measurement is the drift that
+/// produced the misalignment in the first place.
+const ACCEPT_BTN: &str = "Accept";
+
+/// How far a continuation line sits under a row led by [`SWATCH`].
+fn indent_under_swatch(ui: &Ui) -> f32 {
+    SWATCH.x + ui.spacing().item_spacing.x
+}
+
+/// How far a continuation line must sit under a row whose FIRST widget is a
+/// button labelled `lead`.
+///
+/// Derived rather than typed, because the alternative is what shipped: the
+/// annotation-proposal rows borrowed [`indent_under_swatch`]'s 17.0, and their
+/// lead widget is an `Accept` button about sixty points wide — so the
+/// `class · quality` line and the record id sat some fifty points to the LEFT
+/// of the name they continue, on every row of the panel.
+/// What a tab's close button draws.
+///
+/// **U+00D7 MULTIPLICATION SIGN, and not U+2715 MULTIPLICATION X**, which is
+/// the character a close button usually gets and which this face does not
+/// have: `the_feature_editors_own_glyphs_are_in_the_face_that_draws_them`
+/// records U+2715 shipping as an empty box once already, and
+/// `the_tab_close_button_is_a_glyph_the_face_has` holds this one against the
+/// same oracle. U+2A2F and U+2573, the other two shapes worth wanting, are
+/// missing as well -- measured, not assumed.
+const TAB_CLOSE: &str = "\u{d7}";
+/// The gap between a tab and its own close button.
+///
+/// Smaller than the row's `item_spacing`, so the pair reads as ONE chip rather
+/// than as a tab followed by a stray button -- which is the whole difference
+/// between a close button and a mystery.
+const TAB_CLOSE_GAP: f32 = 2.0;
+
+/// How wide a tab and its close button are together.
+///
+/// `seq_size_group_width` argues the general case: `horizontal_wrapped` breaks
+/// BETWEEN widgets, so a two-widget control can be split down the middle, and
+/// the fix is to measure it and end the row in front of it. A tab separated
+/// from its own close button by a line break would be worse than the size
+/// control's version of that bug, because the button would then sit at the
+/// start of the next row looking like it belongs to the tab AFTER it -- a
+/// close button pointing at the wrong document.
+fn tab_group_width(ui: &Ui, label: &str) -> f32 {
+    let size = egui::TextStyle::Button.resolve(ui.style()).size;
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    text_width(ui, label, size) + pad + TAB_CLOSE_GAP + text_width(ui, TAB_CLOSE, size) + pad
+}
+
+/// The Sequence row's size control, named once each.
+///
+/// `seq_size_group_width` measures the same three parts the row draws, and two
+/// literals cannot be kept in step by care.
+const SEQ_SMALLER: &str = "A−";
+const SEQ_BIGGER: &str = "A+";
+/// The readout's type size, set inline on the label rather than by a style.
+const SEQ_PT_LABEL_PT: f32 = 12.0;
+
+/// How wide the Sequence row's size control is -- all three parts of it.
+///
+/// `horizontal_wrapped` breaks BETWEEN widgets, and `A−`, the readout and `A+`
+/// are three widgets: at some splitter positions the row broke inside the
+/// group, leaving `A−` at the end of one line and `13 pt  A+` at the start of
+/// the next -- two controls where there is one, with the readout orphaned from
+/// the buttons it reports on. Holding the three in a child `Ui` would keep
+/// them together and reintroduce the placement bug recorded at the control
+/// itself (a child `Ui` "cut from the space before the wrap" is allocated past
+/// the line's end), so the group is kept whole from the outside instead:
+/// measure it, and when what is left of the line cannot hold it, end the row so
+/// the break falls BEFORE the group.
+///
+/// Measured at the call site, which is where the arithmetic that matters is:
+/// a 33.38 pt button frame, 8 pt of `item_spacing`, a 38.78 pt readout, 8 pt,
+/// and a 33.37 pt frame -- 121.53 pt for `A-  11.5 pt  A+`, against 111.09 pt
+/// when the readout is `13 pt`.
+fn seq_size_group_width(ui: &Ui, readout: &str) -> f32 {
+    let btn = egui::TextStyle::Button.resolve(ui.style()).size;
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    let gap = ui.spacing().item_spacing.x;
+    text_width(ui, SEQ_SMALLER, btn)
+        + pad
+        + gap
+        + text_width(ui, readout, SEQ_PT_LABEL_PT)
+        + gap
+        + text_width(ui, SEQ_BIGGER, btn)
+        + pad
+}
+
+fn indent_under_button(ui: &Ui, lead: &str) -> f32 {
+    let size = egui::TextStyle::Button.resolve(ui.style()).size;
+    text_width(ui, lead, size) + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
 }
 
 /// A string cut to fit `room`, with a trailing ellipsis when anything went.
@@ -3724,7 +3845,7 @@ impl App {
             Some(i) => match mol.features.get(i) {
                 Some(f) => f.clone(),
                 None => {
-                    self.notice = Some(format!("There is no feature {i}.\nNothing was changed."));
+                    self.notice = Some(format!("There is no feature {}.", i + 1));
                     return;
                 }
             },
@@ -6867,7 +6988,9 @@ impl App {
                     if ui
                         .button("Save project…")
                         .on_hover_text(
-                            "Writes the list of open files under a name. Paths only — no                              copy of any molecule is made, so the project follows your                              files rather than duplicating them.",
+                            "Writes the list of open files under a name. Paths only — no \
+                                copy of any molecule is made, so the project follows your \
+                                files rather than duplicating them.",
                         )
                         .clicked()
                     {
@@ -7041,16 +7164,15 @@ impl App {
                         if ui
                             .selectable_label(mm.is_none(), "as drawn")
                             .on_hover_text(
-                                "No physical size. The figure carries its own units and                                  whatever opens it decides how big it is.",
+                                "No physical size. The figure carries its own units and \
+                                    whatever opens it decides how big it is.",
                             )
                             .clicked()
                         {
                             mm = None;
                         }
                         for p in pl_draw::page::PRESETS {
-                            for (label, w) in
-                                [("single", p.single_mm), ("double", p.double_mm)]
-                            {
+                            for (label, w) in [("single", p.single_mm), ("double", p.double_mm)] {
                                 let on = mm.is_some_and(|m| (m - w).abs() < 0.01);
                                 if ui
                                     .selectable_label(
@@ -7058,7 +7180,8 @@ impl App {
                                         format!("{} · {label} · {w:.0} mm", p.name),
                                     )
                                     .on_hover_text(format!(
-                                        "Type must stay at or above {:.1} pt, and line art                                          wants {:.0} dpi if it is ever rasterised.",
+                                        "Type must stay at or above {:.1} pt, and line art \
+                                            wants {:.0} dpi if it is ever rasterised.",
                                         p.min_font_pt, p.min_dpi_line_art
                                     ))
                                     .clicked()
@@ -7076,7 +7199,8 @@ impl App {
                         // and must not be silent here.
                         if let (Some(w), Some(d)) = (mm, self.bench.get()) {
                             let set = self.enzyme_set;
-                            let (sc, _) = pl_draw::scene(d.molecule(), Self::figure_options(d, set));
+                            let (sc, _) =
+                                pl_draw::scene(d.molecule(), Self::figure_options(d, set));
                             let fit = pl_draw::page::Fit::to_width_mm(&sc, w);
                             let mut say = format!(
                                 "{:.0} x {:.0} mm at {:.2}x",
@@ -7257,7 +7381,8 @@ impl App {
                                 .clicked()
                             {
                                 self.layout.theme = settings::Theme::System;
-                                ui.ctx().set_theme(theme_preference(settings::Theme::System));
+                                ui.ctx()
+                                    .set_theme(theme_preference(settings::Theme::System));
                                 settings::save(self.layout);
                                 ui.close();
                             }
@@ -7313,9 +7438,8 @@ impl App {
                                 .on_hover_text(update::RELEASE_PAGE)
                                 .clicked()
                             {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                    update::RELEASE_PAGE,
-                                ));
+                                ui.ctx()
+                                    .open_url(egui::OpenUrl::new_tab(update::RELEASE_PAGE));
                                 ui.close();
                             }
                             ui.label(
@@ -7430,12 +7554,7 @@ impl App {
                                 lbl.on_hover_text(&state);
                             }
                         } else {
-                            ui.label(
-                                RichText::new(
-                                    "Open a .dna, GenBank or FASTA file, or drop one here",
-                                )
-                                .color(pal(ui).muted),
-                            );
+                            ui.label(RichText::new(OPEN_HINT).color(pal(ui).muted));
                         }
                     });
                 });
@@ -7528,6 +7647,42 @@ impl App {
             // this file already use for that object. Not "Sequence", "Features"
             // or "File": those are tab names.
             menu_with_caret(ui, MOLECULE_MENU, |ui| {
+                // FIRST, AND THE ONLY READ IN A MENU OF WRITES -- which is why
+                // it is fenced off by a separator rather than filed among them.
+                //
+                // It is here because off macOS it was the only verb in the
+                // application with NO visible route at all. `menu.rs` puts
+                // Find on the native menu bar under Edit, with its chord
+                // shown; that bar exists on macOS and nowhere else, so on
+                // Windows and Linux the entire advertisement for the
+                // most-used verb in this category of program was a shortcut
+                // the user had to already know. Measured on the running app:
+                // the find bar has no entry point on screen, and Ctrl+F is
+                // named in no tooltip, no label and no empty state.
+                //
+                // A menu item rather than a button in the bar, for two
+                // reasons written down by the code it would have sat next to:
+                // the run's width is contested at `MIN_WINDOW` and "each one
+                // is 9 pt in the wrong direction", and `button_with_icon`
+                // reserves its glyph for Undo and Redo "and nothing else" --
+                // so a Find button would be a bare word competing for exactly
+                // that width. It also satisfies `ADD_FEATURE_ITEM`'s rule: a
+                // menu is the route a keyboard-only user can reach.
+                if ui
+                    .button(FIND_ITEM)
+                    .on_hover_text(
+                        "Ctrl+F. Searches the BASES of this molecule, including the \
+                         complement, for a run of bases or an IUPAC pattern -- not the \
+                         file names the Library tab searches. F3 steps to the next hit, \
+                         Shift+F3 to the previous, Escape closes the bar.",
+                    )
+                    .clicked()
+                {
+                    self.find.open = true;
+                    self.find_focus = true;
+                    ui.close();
+                }
+                ui.separator();
                 let circular = self
                     .document()
                     .is_some_and(|d| d.molecule().topology.is_circular());
@@ -7839,7 +7994,7 @@ impl App {
             // corrupting — and it goes to `notice`, with the document still on
             // screen, not to the "could not read that file" takeover.
             Err(e) => {
-                self.notice = Some(format!("Cannot {what}: {e}.\nNothing was changed."));
+                self.notice = Some(format!("Cannot {what}: {e}."));
                 false
             }
         }
@@ -8241,6 +8396,23 @@ impl App {
                     _ if self.document().is_none() => {
                         ui.add_space(20.0);
                         ui.label(RichText::new("Nothing open.").color(pal(ui).muted));
+                        ui.add_space(4.0);
+                        // A SIGNPOST RATHER THAN A FULL STOP. "Nothing open."
+                        // on its own is accurate and offers nothing: the user
+                        // has clicked a tab, been told no, and is given no next
+                        // step and no hint that two of the tabs beside it
+                        // answer with no molecule at all. Both facts are true
+                        // right here -- `Tab::Library` and `Tab::Reads` are the
+                        // two arms above this one -- so naming them is the
+                        // cheapest honest thing this arm can do.
+                        ui.label(
+                            RichText::new(format!(
+                                "{OPEN_HINT}. The Library tab searches files on disk and \
+                                 Reads opens a trace, both without a molecule."
+                            ))
+                            .color(pal(ui).muted)
+                            .size(11.5),
+                        );
                     }
                     Tab::Features => self.features_tab(ui, reveal),
                     Tab::Enzymes => self.enzymes_tab(ui),
@@ -8454,7 +8626,12 @@ impl App {
 
         let mut open: Option<PathBuf> = None;
         egui::ScrollArea::vertical()
-            .max_height(ui.available_height() - 92.0)
+            // FLOORED, like its sibling at the primer box: a negative
+            // extent is the defect class that comment names, and at
+            // `MIN_WINDOW`'s 560 pt this tab has already spent height on the
+            // wrapped tab chips, the mode row, the query row, a checkbox, a
+            // note and a separator before it gets here.
+            .max_height((ui.available_height() - 92.0).max(80.0))
             .show(ui, |ui| {
                 for m in results.matches.iter().take(500) {
                     let label = if m.row.record == 0 {
@@ -8662,16 +8839,33 @@ impl App {
                                 .size(11.5),
                             );
                             // The sentence that makes the whole panel honest,
-                            // always visible and never behind a hover.
-                            ui.label(
-                                RichText::new(
-                                    "These are suggestions. Nothing is added to this document \
-                                     until you accept it, and each one carries where it came \
-                                     from.",
-                                )
-                                .color(pal(ui).muted)
-                                .size(11.5),
-                            );
+                            // never behind a hover -- and shown only when there
+                            // is something for it to be about. At `n == 0` it
+                            // said "These are suggestions ... each one carries
+                            // where it came from" directly above "Nothing in
+                            // this molecule matched a record in the database",
+                            // which reads as an offer standing open and sends
+                            // the user looking for the rows it describes.
+                            //
+                            // The coverage note below is NOT gated with it, and
+                            // that asymmetry is the point: what the database
+                            // does not hold is most worth saying exactly when
+                            // nothing matched, since that is when the absence
+                            // is most likely to be read as a fact about the
+                            // molecule. See the zero-state test, named for
+                            // this: `the_proposals_zero_state_does_not_
+                            // describe_rows_that_are_not_there`.
+                            if n > 0 {
+                                ui.label(
+                                    RichText::new(
+                                        "These are suggestions. Nothing is added to this \
+                                         document until you accept it, and each one carries \
+                                         where it came from.",
+                                    )
+                                    .color(pal(ui).muted)
+                                    .size(11.5),
+                                );
+                            }
                             // What this database does NOT hold, computed from
                             // the table it just searched. The one thing a
                             // proposal panel cannot say by itself is what it
@@ -8923,7 +9117,13 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             let has_sel = self.selected.is_some();
             if ui
-                .button("New…")
+                // "Add", not "New": in this application New already means a new
+                // MOLECULE -- File > New, Ctrl+N, and the toolbar's own New
+                // button -- so a New in the Features list is the same word for
+                // two different objects. The menu item has always said "Add
+                // feature…"; this row and the selection bar were the two places
+                // that disagreed with it.
+                .button("Add…")
                 .on_hover_text("uses the sequence selection when there is one")
                 .clicked()
             {
@@ -9150,7 +9350,7 @@ impl App {
         // Read here for the same reason, and said at all because the row was the
         // one surface that explained neither of its two gestures. See
         // [`click_line`], which the map's own tooltip shares.
-        let click_tip = click_line(doc.molecule());
+        let click_tip = format!("{}\n{ROW_MENU_TIP}", click_line(doc.molecule()));
 
         // `animated(false)` affects ONE thing — whether a `scroll_to_*` request
         // is lerped over `Style::scroll_animation` or applied to the offset at
@@ -9205,7 +9405,7 @@ impl App {
                     let cut = ui
                         .horizontal(|ui| {
                             let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(9.0, 13.0), Sense::hover());
+                                ui.allocate_exact_size(SWATCH, Sense::hover());
                             ui.painter().rect_filled(
                                 rect,
                                 egui::CornerRadius::same(2),
@@ -9263,7 +9463,9 @@ impl App {
                                                 .size(10.0),
                                         )
                                         .on_hover_text(
-                                            "This row was added by a program and no curator has                                              read it. It is not searched by default;                                              --include-proposed is how it got here.",
+                                                "This row was added by a program and no curator has \
+                                                read it. It is not searched by default; \
+                                                --include-proposed is how it got here.",
                                         );
                                     }
                                     ui.label(
@@ -9273,7 +9475,9 @@ impl App {
                                             .size(10.0),
                                     )
                                     .on_hover_text(
-                                        "The database row this name came from, and the version of                                          the table that produced it. Written into the file's own                                          note, so it survives a save.",
+                                            "The database row this name came from, and the version of \
+                                            the table that produced it. Written into the file's own \
+                                            note, so it survives a save.",
                                     );
                                 }
                                 // `start()`/`end()` are a min and a max over the
@@ -9336,7 +9540,7 @@ impl App {
                         })
                         .inner;
                     ui.horizontal(|ui| {
-                        ui.add_space(17.0);
+                        ui.add_space(indent_under_swatch(ui));
                         // Same rule, same reason: `kind` is free text in
                         // both formats — the feature editor has a
                         // free-text Type box — so it can be as long as a
@@ -9365,7 +9569,7 @@ impl App {
                     if row.inner {
                         format!("{}\n{click_tip}", f.name)
                     } else {
-                        click_tip.to_string()
+                        click_tip.clone()
                     },
                 );
 
@@ -10435,7 +10639,7 @@ impl App {
             return;
         };
         let dark = ctx.options(|o| o.theme_preference) != egui::ThemePreference::Light;
-        if help::show(ctx, &mut p, dark) {
+        if help::show(ctx, &mut p, self.panel_home, dark) {
             self.help = Some(p);
         }
     }
@@ -10539,6 +10743,9 @@ impl App {
                     egui::TextEdit::singleline(&mut self.find.query)
                         .id(egui::Id::new("pl-find-query"))
                         .hint_text("bases, IUPAC codes allowed")
+                        // Bases, and the box the user compares against the
+                        // sequence pane -- which is monospaced.
+                        .font(egui::TextStyle::Monospace)
                         .desired_width(220.0),
                 );
                 // Focus is requested once, on the frame Ctrl+F was pressed, and
@@ -10892,7 +11099,7 @@ impl App {
             {
                 self.primers.na_molar = na_mm * 1e-3;
             }
-            ui.label(RichText::new("Oligo").size(11.0).color(p.muted));
+            ui.label(RichText::new("Oligo conc.").size(11.0).color(p.muted));
             let mut oligo_nm = self.primers.oligo_molar * 1e9;
             if ui
                 .add(
@@ -11583,7 +11790,7 @@ impl App {
                     let hp = ui.painter_at(hrect);
                     let hx = hrect.left();
                     hp.text(
-                        egui::pos2(hx + layout.left_gutter - 6.0, hrect.bottom() - 3.0),
+                        egui::pos2(hx + layout.left_gutter - 6.0, hrect.bottom() - 4.0),
                         egui::Align2::RIGHT_BOTTOM,
                         "column",
                         ruler_font.clone(),
@@ -13131,7 +13338,7 @@ impl App {
                             // disabled hover.
                             let a = ui.add_enabled(
                                 has_sel && can_design,
-                                egui::Button::new(RichText::new("New feature…").size(11.0)),
+                                egui::Button::new(RichText::new(ADD_FEATURE_ITEM).size(11.0)),
                             );
                             if !has_sel {
                                 a.on_disabled_hover_text("Select the bases first.");
@@ -13501,24 +13708,54 @@ impl App {
             let choices = settings::SEQ_PT_CHOICES;
             let down = choices.iter().rev().copied().find(|&c| c < pt);
             let up = choices.iter().copied().find(|&c| c > pt);
+            let readout = format!("{} pt", fmt_pt(pt));
+            // One control, so one line: break before the group rather than
+            // inside it. `seq_size_group_width` says why this is done from out
+            // here and not with a child `Ui`.
+            // ONE CONTROL, SO ONE LINE: break BEFORE the group rather than
+            // inside it. `seq_size_group_width` says why this is done from out
+            // here and not with a child `Ui`.
+            //
+            // `available_rect_before_wrap()`, NOT `available_width()`. On a
+            // wrapping layout the latter answers a different question -- egui's
+            // own `Layout::available_size` returns `max_rect.width()` there and
+            // says why in a comment: "for wrapping layouts, this is the maximum
+            // (after wrap)". Measured, it reported 284.00 at every width of a
+            // 280-width sweep while the room actually left on the line was
+            // 17.34, 23.34, 29.34 ... so a guard written on it never fired and
+            // the group went on splitting at 95 of those widths. The wrap
+            // decision in `Layout::next_frame` is taken on
+            // `available_rect_before_wrap`, so that is what a guard in front of
+            // it has to read.
+            //
+            // The second half of the condition is egui's own, from the same
+            // branch (`max_rect.left() < cursor.left()`): a cursor already at
+            // the row's left edge has nothing to break, and ending the row
+            // there would insert a blank one.
+            let room = ui.available_rect_before_wrap();
+            if room.width() < seq_size_group_width(ui, &readout)
+                && room.left() > ui.max_rect().left()
+            {
+                ui.end_row();
+            }
             let hover = "The size of the bases and the residues, which share one face. A \
                          bigger letter is a shorter row at this panel width: the ruler says \
                          how many bases fit, and the splitter buys more.";
             if ui
-                .add_enabled(down.is_some(), egui::Button::new("A−").small())
+                .add_enabled(down.is_some(), egui::Button::new(SEQ_SMALLER).small())
                 .on_hover_text(hover)
                 .clicked()
             {
                 self.layout.seq_pt = down.unwrap_or(pt);
             }
             ui.label(
-                RichText::new(format!("{} pt", fmt_pt(pt)))
+                RichText::new(readout)
                     .color(pal(ui).muted)
-                    .size(12.0),
+                    .size(SEQ_PT_LABEL_PT),
             )
             .on_hover_text(hover);
             if ui
-                .add_enabled(up.is_some(), egui::Button::new("A+").small())
+                .add_enabled(up.is_some(), egui::Button::new(SEQ_BIGGER).small())
                 .on_hover_text(hover)
                 .clicked()
             {
@@ -14924,13 +15161,26 @@ impl App {
             // `available_rect_before_wrap()` after whatever was laid out above
             // it, which is exactly how the recovery banner is accommodated.
             ui.horizontal_wrapped(|ui| {
-                for (v, name) in [(CentralView::Map, "Map"), (CentralView::Gel, "Gel")] {
-                    if ui.selectable_label(view_was == v, name).clicked() {
+                for (v, name, hint) in [
+                    (CentralView::Map, "Map", MAP_GESTURES),
+                    (
+                        CentralView::Gel,
+                        "Gel",
+                        "The digest as it would run on a gel.",
+                    ),
+                ] {
+                    if ui
+                        .selectable_label(view_was == v, name)
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
                         view_next = v;
                     }
                 }
                 if view_was == CentralView::Gel {
                     gel_controls(ui, &mut gel_next);
+                } else {
+                    map_controls(ui);
                 }
             });
             if view_was == CentralView::Gel {
@@ -15494,16 +15744,51 @@ impl App {
                     // application. See `a_long_feature_name_cannot_lay_out_the_panel`.
                     let shown = pl_fileio::caption_of(title);
                     let label = format!("{}{}", if *unsaved { "• " } else { "" }, shown);
+                    // One chip, so one line. See `tab_group_width`, and
+                    // `seq_size_group_width` for why the room left on the line
+                    // is read off `available_rect_before_wrap` and never off
+                    // `available_width`.
+                    let room = ui.available_rect_before_wrap();
+                    if room.width() < tab_group_width(ui, &label)
+                        && room.left() > ui.max_rect().left()
+                    {
+                        ui.end_row();
+                    }
+                    // Tight BEFORE the tab, normal again before the button.
+                    // egui advances the cursor by `item_spacing` at the END of
+                    // each widget, using the value that was in force when that
+                    // widget was allocated -- so the value set HERE is the gap
+                    // after the tab, between a tab and its own close button,
+                    // and the restore below is the gap after the button, before
+                    // the NEXT tab. MEASURED, because the reading that feels
+                    // right is the wrong one: written the other way round (set
+                    // between the two buttons, restored after them) the strip
+                    // painted the tab at 8.00..67.69, its button at
+                    // 75.69..100.09 -- a gap of 8 -- and the next tab at 102.09,
+                    // a gap of 2. The same two numbers saying the opposite
+                    // thing, with the close button hanging off the tab to its
+                    // right. See `the_close_button_sits_with_its_own_tab`.
+                    let gap = ui.spacing().item_spacing.x;
+                    ui.spacing_mut().item_spacing.x = TAB_CLOSE_GAP;
                     let r = ui
                         .add(
                             egui::Button::selectable(i == active, label)
                                 .wrap_mode(egui::TextWrapMode::Truncate),
                         )
                         .on_hover_text(title);
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let x = ui
+                        .add(egui::Button::new(TAB_CLOSE).small())
+                        .on_hover_text(format!(
+                            "Close {shown}. Until this button the only way to close a tab \
+                             with the mouse was a MIDDLE click, which is not a gesture a \
+                             user finds. Ctrl+W closes the one in front, and Ctrl+Shift+T \
+                             brings the last one back with its edits and its undo history."
+                        ));
                     if r.clicked() {
                         go = Some(i);
                     }
-                    if r.middle_clicked() {
+                    if r.middle_clicked() || x.clicked() {
                         shut = Some(i);
                     }
                 }
@@ -16082,7 +16367,7 @@ impl App {
         // Where the document stands THIS frame. The panel compares it against
         // where it stood on open, and refuses to commit through a moved index.
         panel.doc_at = self.document().and_then(|d| d.log.cursor());
-        let mut keep = featedit::show(ctx, &mut panel, sel, dark);
+        let mut keep = featedit::show(ctx, &mut panel, sel, self.panel_home, dark);
 
         // After the frame: `App::edit` needs `&mut self`, which the draw closure
         // is holding.
@@ -16202,8 +16487,12 @@ impl App {
                         .color(pal(ui).muted)
                         .size(11.0),
                 );
-                ui.add_space(6.0);
             }
+            // UNCONDITIONAL, like the three sibling modals. It used to be the
+            // `add_space(6.0)` inside the branch above, so the gap before
+            // Cancel/Paste was 6 pt when something had been dropped and nothing
+            // at all when it had not.
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 // Cancel first, and it is what Escape does.
                 if ui.button("Cancel").clicked() {
@@ -16539,7 +16828,7 @@ It becomes {} bp.",
         ),
         n => format!(
             "Paste {} bases into a {} bp molecule?
-             The document becomes {} bp — {}x longer.",
+The document becomes {} bp — {}x longer.",
             fmt_int(added),
             fmt_int(n),
             fmt_int(after),
@@ -16746,7 +17035,7 @@ fn proposal_rows(
                     // file, but the rule does not depend on where the string
                     // came from.
                     if ui
-                        .button("Accept")
+                        .button(ACCEPT_BTN)
                         .on_hover_text("add this as a feature, with its provenance note")
                         .clicked()
                     {
@@ -16775,7 +17064,7 @@ fn proposal_rows(
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.add_space(17.0);
+                    ui.add_space(indent_under_button(ui, ACCEPT_BTN));
                     ui.label(
                         RichText::new(format!("{} · {}", r.class.as_str(), match_quality(a)))
                             .color(pal(ui).muted)
@@ -16856,7 +17145,7 @@ fn proposal_rows(
                 // The record id, so a proposal can be looked up in
                 // `features/features.tsv` and its boundary evidence read.
                 ui.horizontal_wrapped(|ui| {
-                    ui.add_space(17.0);
+                    ui.add_space(indent_under_button(ui, ACCEPT_BTN));
                     ui.label(
                         RichText::new(&r.id)
                             .color(pal(ui).faint)
@@ -16967,6 +17256,23 @@ fn feature_tip(f: &pl_core::Feature, mol: &pl_core::Molecule) -> String {
 /// and no bases, `select_feature_span` answers `None` for it and nothing is
 /// selected, so promising bases there would be a promise the document cannot
 /// keep — the same `Editability` question, asked of the same function.
+/// The gesture the Features row has and nothing else in this window does.
+///
+/// There is exactly ONE `context_menu` in the whole application and it is on a
+/// feature row; nothing anywhere said so, and the phrase "right-click" appeared
+/// in no label, tooltip or help page. A gesture the product never mentions is a
+/// gesture only its author has.
+///
+/// NOT folded into [`click_line`], which the map's band tooltip shares: the map
+/// has no context menu, so a band promising one would be a promise the picture
+/// cannot keep. `only_the_features_row_promises_a_right_click_menu` holds both
+/// halves of that -- this string says it, `click_line` must not, and the count
+/// of call sites is what makes the asymmetry right rather than an oversight.
+///
+/// Edit is in that menu too and deliberately unnamed here: it is the one action
+/// the row already advertises, through the double-click in [`click_line`].
+const ROW_MENU_TIP: &str = "right-click to duplicate or remove";
+
 fn click_line(mol: &pl_core::Molecule) -> &'static str {
     if seqedit::Editability::of(mol).is_editable() {
         "click to select its bases · double-click to edit"
@@ -17089,6 +17395,52 @@ impl GelControls {
 /// The gel's conditions. NOT its enzymes: those are ticked in the Enzymes tab,
 /// which is the app's one enzyme control, and a second picker here would be a
 /// second source of truth for the same question.
+/// What the map pane does to the wheel and to a drag, said once.
+///
+/// It had never been said anywhere. Scroll-to-zoom, drag-to-pan and `0`-to-fit
+/// are all real (`map::show`), and between them they are the only way to read a
+/// label on a crowded 8 kb plasmid -- and no label, tooltip, menu item or empty
+/// state mentioned any of the three. `0` is the worst of them: it is bound only
+/// while the pane HAS KEYBOARD FOCUS, which is reached by tabbing to a picture,
+/// so a reader who zoomed in with the wheel and then lost the plasmid off the
+/// edge had no way back that they could find. The way back is now a control --
+/// see [`map_controls`] -- and this is the sentence that says the gestures
+/// exist at all.
+const MAP_GESTURES: &str =
+    "The whole plasmid, drawn to fit. Scroll to zoom about the pointer, drag to pan; \
+     the magnification and a way back to fit appear here once you have moved it.";
+
+/// The map's own controls, opposite number to [`gel_controls`].
+///
+/// SHOWN ONLY WHEN THERE IS SOMETHING TO SAY. At fit there is nothing to reset
+/// and no magnification worth reporting, and a permanently greyed "Reset view"
+/// beside the switch would be chrome that is wrong nine times in ten. Off fit
+/// it is doing two jobs at once: the way back, and the ANSWER to "why does this
+/// map look broken" -- which is a question a reader asks before they think to
+/// blame a view they do not remember changing.
+fn map_controls(ui: &mut Ui) {
+    let Some(zoom) = map::off_fit(ui.ctx()) else {
+        return;
+    };
+    ui.separator();
+    ui.label(
+        RichText::new(format!("{zoom:.1}x"))
+            .color(pal(ui).muted)
+            .size(11.0),
+    )
+    .on_hover_text(MAP_GESTURES);
+    if ui
+        .button("Reset view")
+        .on_hover_text(
+            "Back to the whole plasmid, drawn to fit. The 0 key does this too, \
+                        while the picture has the keyboard.",
+        )
+        .clicked()
+    {
+        map::reset_view(ui.ctx());
+    }
+}
+
 fn gel_controls(ui: &mut Ui, g: &mut GelControls) {
     ui.separator();
     for a in gel::Arrangement::ALL {
@@ -17187,7 +17539,15 @@ fn gel_pane(ui: &mut Ui, built: &gel::Built, methods: &mut bool, show_all: &mut 
     // readable — which is the whole point of drawing it. Rather than shrink
     // further the picture scrolls, because a picture that silently becomes
     // unreadable is worse than one that admits it needs more room.
-    let raw = scene::fit_scale(&built.scene, picture.size() - egui::vec2(16.0, 16.0));
+    // ONE PAD, ASKED AND SPENT. These were three numbers for one gap: the fit
+    // was computed against `size() - (16, 16)`, the overflow test against
+    // `height() - 8`, and the picture allocated into `(w + 16, h + 8)`. So the
+    // scale was chosen for a box 8 pt shorter than the box the gel is actually
+    // drawn into, and `raw` could fall under the 0.85 floor -- firing the amber
+    // "does not fit here at a readable size" banner -- on a gel that fits.
+    const PAD_X: f32 = 16.0;
+    const PAD_Y: f32 = 8.0;
+    let raw = scene::fit_scale(&built.scene, picture.size() - egui::vec2(PAD_X, PAD_Y));
     let scale = raw.clamp(0.85, 2.0);
     let w = built.scene.width as f32 * scale;
     let h = built.scene.height as f32 * scale;
@@ -17207,8 +17567,8 @@ fn gel_pane(ui: &mut Ui, built: &gel::Built, methods: &mut bool, show_all: &mut 
         .filter(|i| matches!(i, pl_draw::Item::Path { title: Some(t), .. } if t.ends_with(" well")))
         .count();
     if raw < 0.85 {
-        let over_x = w > picture.width() - 16.0;
-        let over_y = h > picture.height() - 8.0;
+        let over_x = w > picture.width() - PAD_X;
+        let over_y = h > picture.height() - PAD_Y;
         let way = match (over_x, over_y) {
             (true, true) => "scroll around it",
             (true, false) => "scroll right",
@@ -17238,10 +17598,10 @@ fn gel_pane(ui: &mut Ui, built: &gel::Built, methods: &mut bool, show_all: &mut 
         .max_height(picture.height())
         .show(ui, |ui| {
             let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(w + 16.0, h + 8.0), egui::Sense::hover());
+                ui.allocate_exact_size(egui::vec2(w + PAD_X, h + PAD_Y), egui::Sense::hover());
             let origin = egui::pos2(
                 rect.min.x + (rect.width() - w).max(0.0) / 2.0,
-                rect.min.y + 4.0,
+                rect.min.y + PAD_Y / 2.0,
             );
             let painted = scene::paint(ui.painter(), &built.scene, origin, scale);
             skipped = painted.skipped;
@@ -17461,7 +17821,8 @@ fn enzyme_row(
         if let Some(b) = blocked {
             ui.label(RichText::new(b.chip()).size(10.5).color(pal(ui).warn))
                 .on_hover_text(if b.all_blocked() {
-                    "Methylation of this plasmid affects cleavage here. The site is real                      and is shown; it would cut in an unmethylated preparation."
+                    "Methylation of this plasmid affects cleavage here. The site is real \
+                        and is shown; it would cut in an unmethylated preparation."
                         .to_string()
                 } else {
                     format!(
@@ -17603,10 +17964,14 @@ fn poor_single_site_note(name: &str, sites: usize) -> Option<&'static str> {
     }
     match name {
         "SacII" => Some(
-            "Cleaves poorly at a single site. NEB flags SacII as requiring two or more              sites for optimal cleavage, and says the mechanism is not fully understood.              Do not add more enzyme — excess makes it worse; titrate down instead.",
+            "Cleaves poorly at a single site. NEB flags SacII as requiring two or more \
+                sites for optimal cleavage, and says the mechanism is not fully understood. \
+                Do not add more enzyme — excess makes it worse; titrate down instead.",
         ),
         "XmaI" => Some(
-            "Reported to behave as a multi-site enzyme (NEB groups it with its              equischizomer Cfr9I), so a single-site digest may be slow or incomplete.              NEB does not carry its multi-site icon for XmaI — a caution, not a warning.",
+            "Reported to behave as a multi-site enzyme (NEB groups it with its \
+                equischizomer Cfr9I), so a single-site digest may be slow or incomplete. \
+                NEB does not carry its multi-site icon for XmaI — a caution, not a warning.",
         ),
         _ => None,
     }
@@ -17614,6 +17979,253 @@ fn poor_single_site_note(name: &str, sites: usize) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// No tooltip or label reaches a user with thirty spaces in the middle of
+    /// a sentence.
+    ///
+    /// **ELEVEN DID.** A `\`-newline continuation strips the newline *and* the
+    /// next line's indentation; without the backslash the string keeps both,
+    /// so a literal wrapped across three source lines rendered with two
+    /// thirty-space gaps in it. It is invisible in review -- the source looks
+    /// exactly like the ten literals beside it that are correct -- and
+    /// invisible to `cargo fmt` and to clippy, neither of which reads inside a
+    /// string. The only thing that sees it is a screenshot, or this.
+    ///
+    /// Scans source rather than rendered text because there is no list of the
+    /// rendered strings to scan: they are inline literals at their call sites.
+    /// The feature editor calls a segment a segment, in every string it shows.
+    ///
+    /// The panel's list of pieces was headed "Spans" and grew rows from a
+    /// "+ span" button, while its own refusals numbered those same rows
+    /// "Segment 2 crosses the origin ..." -- two names for one object in one
+    /// panel. The "+ span" button's tooltip said "Multi-segment is the normal
+    /// case", so the two names met inside a single widget.
+    ///
+    /// SCOPED TO THIS ONE FILE on purpose, and the scope is the finding rather
+    /// than a shortcut. Elsewhere "span" is plain English for an extent -- "a
+    /// feature travels only when its whole span sits inside one fragment" --
+    /// and `Panel::span` is the molecule's annotation span, a third meaning
+    /// again. Only here did the word name a thing on screen that already had a
+    /// name, so only here is it banned.
+    ///
+    /// **PROVEN TO FAIL** with the header put back as it was:
+    /// `featedit.rs:1294 says "span": Spans`.
+    #[test]
+    fn the_feature_editor_calls_a_segment_a_segment() {
+        let mut bad: Vec<String> = Vec::new();
+        let mut seen = 0usize;
+        for (name, line, lit) in gui_literals() {
+            if name != "featedit.rs" {
+                continue;
+            }
+            seen += 1;
+            if lit
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| w.eq_ignore_ascii_case("span") || w.eq_ignore_ascii_case("spans"))
+            {
+                let shown: String = lit.trim().chars().take(50).collect();
+                bad.push(format!("{name}:{line} says \"span\": {shown}"));
+            }
+        }
+        // Non-vacuity: 120 at the time of writing, and a scan that found the
+        // file empty would otherwise pass by looking at nothing.
+        assert!(
+            seen > 100,
+            "only {seen} literals in the feature editor, so this scanned nothing"
+        );
+        assert!(
+            bad.is_empty(),
+            "the feature editor has two names for one object; its refusals say \
+             \"Segment\", so these should too:\n  {}",
+            bad.join("\n  ")
+        );
+    }
+
+    /// The GUI's PRODUCTION source, file by file, with the comments blanked.
+    ///
+    /// ONE WALK, THREE RULES: the spacing inside literals
+    /// (`no_user_visible_string_has_a_runaway_gap_in_it`), one word in one file
+    /// (`the_feature_editor_calls_a_segment_a_segment`) and what the window
+    /// actually implements (`only_the_features_row_promises_a_right_click_menu`
+    /// counts `context_menu` call sites in this text). Three copies of the
+    /// file-listing and the comment-blanking would be exactly the duplicate
+    /// this project refuses in its production code.
+    fn gui_sources() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("bins/pl-gui/src")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .collect();
+        files.sort();
+        assert!(
+            files.len() >= 10,
+            "expected the GUI's modules, got {files:?}"
+        );
+
+        files
+            .iter()
+            .map(|path| {
+                let name = path
+                    .file_name()
+                    .expect("a file")
+                    .to_string_lossy()
+                    .to_string();
+                let src = std::fs::read_to_string(path).expect("a source file");
+                // Production only. Test code builds fixtures and assertion
+                // messages whose wording and spacing nobody reads.
+                let prod = match src.find("\n#[cfg(test)]\nmod tests {") {
+                    Some(k) => &src[..k],
+                    None => &src[..],
+                };
+                // COMMENTS BLANKED, and this file is why: a quotation mark
+                // inside a `//` line opens a span that runs on to the next one
+                // anywhere in the file, swallowing both lines' indentation. The
+                // first version of the literal scan reported twelve such
+                // phantoms and not one real string. Blanked rather than removed
+                // so line numbers still name the real line. It also keeps a
+                // grep over this text from counting something a comment only
+                // talks about. Same move, same reason, as
+                // `help::tests::the_help_page_quotes_button_labels_that_exist`.
+                let body = prod
+                    .lines()
+                    .map(|l| {
+                        if l.trim_start().starts_with("//") {
+                            ""
+                        } else {
+                            l
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (name, body)
+            })
+            .collect()
+    }
+
+    /// Every string literal in that source, with the file and line it came from.
+    ///
+    /// The line number is accumulated as the walk advances rather than counted
+    /// from the start of the file each time: the original counted it only for
+    /// the literals it was about to report, and doing that for every literal
+    /// instead is a prefix scan per literal over a file of this size.
+    fn gui_literals() -> Vec<(String, usize, String)> {
+        let mut out: Vec<(String, usize, String)> = Vec::new();
+        for (name, body) in gui_sources() {
+            let body = &body[..];
+            // A hand-rolled scan rather than a regex crate: this binary has no
+            // regex dependency and is not getting one for a test.
+            let b = body.as_bytes();
+            let mut i = 0usize;
+            let mut line = 1usize;
+            let mut counted = 0usize;
+            while i < b.len() {
+                if b[i] != b'"' {
+                    i += 1;
+                    continue;
+                }
+                let start = i + 1;
+                let mut j = start;
+                while j < b.len() && b[j] != b'"' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                if j > b.len() {
+                    break;
+                }
+                let lit = &body[start..j.min(body.len())];
+                i = j + 1;
+                line += body[counted..start].matches('\n').count();
+                counted = start;
+                out.push((name.clone(), line, lit.to_string()));
+            }
+        }
+        out
+    }
+
+    /// Same approach, and same reason, as
+    /// `help::tests::the_help_page_quotes_button_labels_that_exist`.
+    #[test]
+    fn no_user_visible_string_has_a_runaway_gap_in_it() {
+        // Where the spaces ARE the content, and a run of them is correct.
+        let deliberate = |lit: &str| {
+            // A GenBank fixture: column positions are that format's syntax.
+            lit.contains("LOCUS ")
+                // A developer log line, column-aligned on purpose.
+                || lit.starts_with("PERF ")
+                || lit.contains("seqstrips:")
+                // The History list pads this entry out to the glyph column the
+                // dated entries below it use.
+                || lit.contains(" as opened")
+        };
+
+        let lits = gui_literals();
+        let scanned = lits.len();
+        let mut bad: Vec<String> = Vec::new();
+        for (name, line, lit) in &lits {
+            let lit = &lit[..];
+            if deliberate(lit) {
+                continue;
+            }
+            // A run of ten or more spaces that the source did not mean.
+            //
+            // THE DISCRIMINATOR IS THE BACKSLASH, and nothing else works.
+            // A correctly continued literal holds exactly the same thing a
+            // broken one does -- a newline followed by the next line's
+            // indentation -- and the only difference in the bytes is the
+            // `\` before that newline, which is what makes the compiler
+            // eat both. So:
+            //
+            //   ends with `\` + newline -> a continuation, correct, skip
+            //   ends with a bare newline -> a DROPPED backslash
+            //   ends with a visible char -> an inline run, also wrong
+            //
+            // A rule written against "is the character before the run
+            // whitespace" instead passes the dropped-backslash case, which
+            // is the commoner of the two. Measured: re-breaking the Save
+            // project tooltip, this test went green.
+            let b2 = lit.as_bytes();
+            let mut worst = 0usize;
+            let mut k = 0usize;
+            while k < b2.len() {
+                if b2[k] != b' ' {
+                    k += 1;
+                    continue;
+                }
+                let from = k;
+                while k < b2.len() && b2[k] == b' ' {
+                    k += 1;
+                }
+                let run = k - from;
+                // Nothing after it: the literal's own trailing indent.
+                if run < 10 || k >= b2.len() {
+                    continue;
+                }
+                let kept = match (from.checked_sub(1).map(|i| b2[i]), from.checked_sub(2)) {
+                    // A continuation. The compiler eats it; so do we.
+                    (Some(b'\n'), Some(i)) if b2[i] == b'\\' => true,
+                    // Nothing before it either: the leading indent.
+                    (None, _) => true,
+                    _ => false,
+                };
+                if !kept && run > worst {
+                    worst = run;
+                }
+            }
+            if worst >= 10 && lit.contains(char::is_alphabetic) {
+                let trimmed = lit.trim();
+                let shown: String = trimmed.chars().take(60).collect();
+                bad.push(format!("{name}:{line} has a {worst}-space gap: {shown}…"));
+            }
+        }
+
+        assert!(scanned > 2_000, "the scan found only {scanned} literals");
+        assert!(
+            bad.is_empty(),
+            "a `\\` line-continuation is missing, so these render with the \
+             source's indentation inside them:\n  {}",
+            bad.join("\n  ")
+        );
+    }
+
     /// The startup failure that used to be silent names itself and the remedy.
     ///
     /// PROVEN TO FAIL before `report_startup_failure` existed, on a
@@ -28678,6 +29290,50 @@ mod tests {
         assert_eq!(app.selected, Some(1));
     }
 
+    /// The toolbar's Find item and the menu bar's are one item, worded once.
+    ///
+    /// Off macOS there is no menu bar, so the toolbar's Molecule menu is the
+    /// only place Find is visible at all; on macOS both exist, and two
+    /// differently worded routes to one command is the thing `menu.rs` opens by
+    /// refusing. The label is therefore read out of `menu::MENUS` rather than
+    /// typed twice -- change either alone and this fails.
+    ///
+    /// **PROVEN TO FAIL, each assertion on its own break.** "Find\u{2026}"
+    /// trips the ellipsis check; "Find bases" clears that one and trips the
+    /// equality check with `the menu bar says "Find" and the toolbar menu says
+    /// "Find bases"`. The ellipsis check is written FIRST for exactly that
+    /// reason: behind the equality check it was unreachable, because every
+    /// spelling that would trip it also differs from the native label, and an
+    /// assertion no break can reach is a check that cannot fail. Against the
+    /// tree before this change the failure is instead a compile error, because
+    /// `FIND_ITEM` did not exist -- which is the honest statement of it.
+    #[test]
+    fn the_toolbar_and_the_menu_bar_call_find_the_same_thing() {
+        let native = menu::MENUS
+            .iter()
+            .flat_map(|m| m.entries)
+            .find_map(|e| match e {
+                menu::Entry::Item { label, action, .. }
+                    if *action == menu::Action::App(menu::Command::Find) =>
+                {
+                    Some(*label)
+                }
+                _ => None,
+            })
+            .expect("the menu bar binds Command::Find somewhere");
+        assert!(
+            !FIND_ITEM.ends_with('\u{2026}'),
+            "the ellipsis is this program's notation for \"opens a window\", which \
+             `ADD_FEATURE_ITEM` carries and the in-window find bar is not"
+        );
+        assert_eq!(
+            FIND_ITEM, native,
+            "the menu bar says {native:?} and the toolbar menu says {FIND_ITEM:?}; \
+             they are one command and a user who learns one name should not have to \
+             learn the other"
+        );
+    }
+
     /// PROVEN TO FAIL at 04afbb6: the two menu items did not exist.
     #[test]
     fn the_molecule_menu_names_the_feature_editor() {
@@ -29008,6 +29664,270 @@ mod tests {
         })
     }
 
+    /// The tab strip, painted on its own.
+    ///
+    /// `paint_out` does not call `App::tab_strip` (and with one document there
+    /// would be nothing to paint anyway), so the strip's own widgets are
+    /// reachable only through a harness that asks for them. Same shape as the
+    /// `gel_controls` tests use.
+    fn paint_tabs(app: &mut App, ctx: &egui::Context, input: egui::RawInput) -> egui::FullOutput {
+        ctx.run_ui(input, |ui| {
+            app.tab_strip(ui);
+        })
+    }
+
+    fn doc_named(name: &str) -> Document {
+        Document::from_bytes(b">x\nACGTACGTAC\n", name.into(), None).unwrap()
+    }
+
+    /// The close button's glyph is one this face can actually draw.
+    ///
+    /// The third time this project has asked a font for chrome and the second
+    /// time a test catches it instead of a screenshot. The premise is asserted
+    /// first, so the test cannot pass by being blind to substitution.
+    ///
+    /// **PROVEN TO FAIL** with `TAB_CLOSE` set to "\u{2715}", the character a
+    /// close button usually gets: `U+2715 is not in the face that draws it`.
+    #[test]
+    fn the_tab_close_button_is_a_glyph_the_face_has() {
+        let ctx = test_ctx();
+        for bad in ['\u{2715}', '\u{2a2f}', '\u{2573}'] {
+            assert!(
+                renders_as_tofu(&ctx, egui::FontFamily::Proportional, 11.0, bad),
+                "U+{:04X} is drawable after all, so this test proves nothing",
+                bad as u32
+            );
+        }
+        let c = TAB_CLOSE.chars().next().expect("TAB_CLOSE is not empty");
+        assert_eq!(TAB_CLOSE.chars().count(), 1, "one glyph, not a string");
+        assert!(
+            !renders_as_tofu(&ctx, egui::FontFamily::Proportional, 11.0, c),
+            "U+{:04X} is not in the face that draws it, so the close button \
+             ships as an empty box",
+            c as u32
+        );
+    }
+
+    /// "New" belongs to the molecule; a feature is "added".
+    ///
+    /// Three controls opened the feature editor on nothing and each had its own
+    /// name for doing it: `Molecule ▸ Add feature…`, the Features row's `New…`,
+    /// and the sequence selection bar's `New feature…`. The word that had to go
+    /// is `New`, because this application had already spent it: File ▸ New,
+    /// Ctrl+N and the toolbar's New button all make a new MOLECULE, so a `New…`
+    /// in the Features list is one word for two different objects -- and the
+    /// one it names there is the smaller of the two.
+    ///
+    /// The menu's wording won because it was the one that never moved, and the
+    /// selection bar now draws [`ADD_FEATURE_ITEM`] itself rather than a copy
+    /// of its text.
+    ///
+    /// **PROVEN TO FAIL** with the Features row put back to `New…`:
+    /// `the Features row says "New…", and New is what makes a new molecule`.
+    #[test]
+    fn the_word_new_belongs_to_the_molecule_and_not_to_a_feature() {
+        let ctx = test_ctx();
+        let paint3 = |app: &mut App| {
+            let mut out = paint_out(app, &ctx, window());
+            for _ in 0..2 {
+                out = paint_out(app, &ctx, window());
+            }
+            texts(&out)
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect::<Vec<String>>()
+        };
+
+        // The selection bar, which the Sequence tab draws under the grid.
+        let mut app = seq_app();
+        app.edit.caret = 0;
+        app.edit.sel = Some(seqedit::Selection {
+            anchor: 3,
+            head: 30,
+            through_origin: false,
+        });
+        let drawn = paint3(&mut app);
+        // THE BAN FIRST AND THE PREMISE SECOND, which is the order the Find
+        // test uses and for the same reason: with the old label restored both
+        // assertions fail, and the one that fires is the one whose message gets
+        // read. "was not drawn" would blame a missing row for a renamed button.
+        // The premise still does its work, because a panel that really is
+        // missing passes the ban vacuously and is caught just below.
+        assert!(
+            !drawn.iter().any(|t| t == "New feature…"),
+            "the selection bar says \"New feature…\", and New is what makes a new molecule"
+        );
+        assert!(
+            drawn.iter().any(|t| t == ADD_FEATURE_ITEM),
+            "the selection bar's button was not drawn: {drawn:?}"
+        );
+
+        // And the Features row, one tab over.
+        let mut app = seq_app();
+        app.tab = Tab::Features;
+        let drawn = paint3(&mut app);
+        assert!(
+            !drawn.iter().any(|t| t == "New…"),
+            "the Features row says \"New…\", and New is what makes a new molecule"
+        );
+        assert!(
+            drawn.iter().any(|t| t == "Add…"),
+            "the Features row was not drawn: {drawn:?}"
+        );
+
+        // And the word is still spent, which is the whole reason it cannot be
+        // lent to a feature.
+        assert!(
+            menu::items().any(|(m, l, _, _)| m == "File" && l == "New"),
+            "File ▸ New is gone, so the collision this test is about no longer exists \
+             and the naming it enforces needs re-deciding rather than keeping"
+        );
+    }
+
+    /// The close button sits with the tab it closes, not with the next one.
+    ///
+    /// Two buttons in a row and a tight gap between them read as one chip; the
+    /// same two buttons with the tight gap on the far side read as a tab with a
+    /// stray × hanging off the tab to its LEFT, which is the tab it does not
+    /// close. Nothing crashes either way, so without this the strip can be
+    /// wrong for as long as nobody looks at it.
+    ///
+    /// Asserted on the painted frames rather than on the glyphs: a button's
+    /// frame is the thing the gap is between, and `Shape::Rect` gives it
+    /// exactly, where the text positions this file distrusts elsewhere would
+    /// only give it by way of the padding.
+    ///
+    /// **PROVEN TO FAIL** with the spacing set between the two buttons and
+    /// restored after them, which is the arrangement that reads as correct:
+    /// `the gap after the tab is 8.00 and the gap after its button is 2.00:
+    /// the close button is grouped with the WRONG tab`.
+    #[test]
+    fn the_close_button_sits_with_its_own_tab() {
+        let ctx = test_ctx();
+        let mut app = App::blank();
+        app.bench.set(doc_named("alpha.fa"));
+        app.bench
+            .push_background(doc_named("beta.fa"), Default::default());
+        paint_tabs(&mut app, &ctx, window());
+        let out = paint_tabs(&mut app, &ctx, window());
+
+        // The strip's own background spans the panel; the four that remain are
+        // the two tabs and their two buttons, left to right.
+        let mut frames: Vec<egui::Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.width() < 400.0 => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        frames.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        assert_eq!(
+            frames.len(),
+            4,
+            "two tabs and two close buttons should have been drawn, got {frames:?}"
+        );
+
+        let after_tab = frames[1].min.x - frames[0].max.x;
+        let after_button = frames[2].min.x - frames[1].max.x;
+        assert!(
+            (after_tab - TAB_CLOSE_GAP).abs() < 0.5 && after_button > after_tab + 2.0,
+            "the gap after the tab is {after_tab:.2} and the gap after its button is \
+             {after_button:.2}: the close button is grouped with the WRONG tab"
+        );
+    }
+
+    /// A tab can be closed with an ordinary click, on a control that is there.
+    ///
+    /// Before this there was no way to close a tab with the mouse but a MIDDLE
+    /// click -- no ×, and the Ctrl+W that also does it is named in no tooltip,
+    /// label or empty state off macOS, where there is no menu bar to name it.
+    ///
+    /// Driven through the real strip: the button is found by its glyph in the
+    /// painted output and clicked where it was drawn, so what is asserted is
+    /// the control a user gets rather than a call to `close_tab`.
+    ///
+    /// **PROVEN TO FAIL** with the `x.clicked()` arm removed from the strip:
+    /// `the click on alpha.fa's close button did nothing: 2 tabs still open`.
+    #[test]
+    fn a_tab_closes_from_its_own_button() {
+        let ctx = test_ctx();
+        let mut app = App::blank();
+        app.bench.set(doc_named("alpha.fa"));
+        app.bench
+            .push_background(doc_named("beta.fa"), Default::default());
+        assert_eq!(app.bench.len(), 2, "the premise: two tabs, so a strip");
+
+        let out = paint_tabs(&mut app, &ctx, window());
+        let drawn = texts(&out);
+        let crosses: Vec<egui::Pos2> = drawn
+            .iter()
+            .filter(|(_, s)| s == TAB_CLOSE)
+            .map(|(p, _)| *p)
+            .collect();
+        assert_eq!(
+            crosses.len(),
+            2,
+            "one close button a tab, and no more: {drawn:?}"
+        );
+        // `caption_of` drops the extension and an unsaved tab gains a bullet,
+        // so the label is "\u{2022} alpha" and not the file name. Matched by
+        // substring rather than spelled out, because which of those two
+        // decorations applies is not this test's subject.
+        let alpha = drawn
+            .iter()
+            .find(|(_, s)| s.contains("alpha"))
+            .map(|(p, _)| *p)
+            .expect("the first tab is drawn");
+        // The first × to the RIGHT of alpha's label is alpha's own. A `.small()
+        // ` button has no vertical padding, so the glyph's own box is the
+        // button's, and a few points in from its corner is inside it.
+        let mine = crosses
+            .iter()
+            .copied()
+            .filter(|p| p.x > alpha.x)
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("alpha's close button is right of its name");
+        let at = egui::pos2(mine.x + 2.0, mine.y + 5.0);
+
+        paint_tabs(&mut app, &ctx, pointer_to(at));
+        paint_tabs(&mut app, &ctx, pointer_button(at, true));
+        paint_tabs(&mut app, &ctx, pointer_button(at, false));
+
+        assert_eq!(
+            app.bench.len(),
+            1,
+            "the click on alpha.fa's close button did nothing: {} tabs still open",
+            app.bench.len()
+        );
+        assert_eq!(
+            app.bench.titles()[0].0,
+            "beta.fa",
+            "the wrong tab was closed"
+        );
+    }
+
+    /// [`paint_out`], but with the central pane REALLY DRAWN.
+    ///
+    /// `paint_out` fills the `CentralPanel` with `allocate_space` and never
+    /// calls [`App::central`], so in every frame the suite paints there is no
+    /// map, no gel and no Map/Gel strip -- nothing a test can point at. That is
+    /// the right default (the map is a few thousand shapes a frame, and the
+    /// panel width is what those frames are measuring), so rather than widen
+    /// the harness every test goes through, the tests that are ABOUT the
+    /// picture get this one, which differs by a single call.
+    fn paint_with_map(
+        app: &mut App,
+        ctx: &egui::Context,
+        input: egui::RawInput,
+    ) -> egui::FullOutput {
+        ctx.run_ui(input, |ui| {
+            app.find_bar(ui);
+            app.side_panel(ui);
+            app.central(ui);
+        })
+    }
+
     /// A plasmid the size of the user's, open on the Sequence tab.
     /// PROVEN TO FAIL at a79a276: the name was a bare `ui.label` allocated
     /// before the coordinates, and a bare label asks for the width of its whole
@@ -29086,8 +30006,9 @@ mod tests {
 
         // The coordinates a cloner reads off the row survive it.
         // The review's second symptom, on the same mechanism: "the whole
-        // New… / Edit… / Duplicate / Remove row is gone".
-        for b in ["New…", "Edit…", "Duplicate", "Remove"] {
+        // Add… / Edit… / Duplicate / Remove row is gone" (the row's first
+        // button was called New… when that review was written).
+        for b in ["Add…", "Edit…", "Duplicate", "Remove"] {
             assert!(
                 wide.iter()
                     .any(|(p, t, _)| t == b && (0.0..1_280.0).contains(&p.x)),
@@ -31292,7 +32213,8 @@ mod tests {
     /// making, and this test could not see it: it ran with no selection at all,
     /// so `take the other arc` — the widest button in the row — was never drawn,
     /// and it asserted only VERTICAL containment. Measured with the new
-    /// "New feature…" button beside "Design primers…": 416 px of content against
+    /// "Add feature…" button beside "Design primers…" (then called "New
+    /// feature…", same length): 416 px of content against
     /// ~361 px of panel at a 300 pt split, so the arc button rendered as
     /// `her arc (8,090 bp)` and the readout line `4..30 · 27 bp` as `27 bp` —
     /// the coordinates cut off the panel whose entire job is showing them.
@@ -31450,7 +32372,7 @@ mod tests {
         // being drawn at all.
         for label in [
             "Design primers…",
-            "New feature…",
+            ADD_FEATURE_ITEM,
             "Copy rev-comp",
             "Copy protein",
         ] {
@@ -31751,6 +32673,99 @@ mod tests {
     /// splitter — and not reversible, because the content shrinks and an offset
     /// near the bottom is clamped on the way out and not restored on the way
     /// back.
+    /// The way back from a lost view is ON SCREEN, and only once it is needed.
+    ///
+    /// Scroll-to-zoom, drag-to-pan and `0`-to-fit were all real and none was
+    /// advertised anywhere; `0` is bound only while the picture holds keyboard
+    /// focus, which is reached by tabbing to a drawing, so a reader who zoomed
+    /// in and panned the plasmid off the edge had no way back they could find.
+    ///
+    /// Driven through the REAL wheel path -- `Event::MouseWheel` over the map
+    /// pane, the same events `a_reflow_keeps_the_top_of_the_viewport_on_the_same_base`
+    /// uses -- so what is asserted is the control a user actually gets, not a
+    /// flag set by the test.
+    ///
+    /// **PROVEN TO FAIL** by deleting the `map_controls(ui)` call: "nothing on
+    /// screen offers a way back from a 1.4x map".
+    #[test]
+    fn the_map_offers_a_way_back_once_it_has_been_zoomed() {
+        let ctx = test_ctx();
+        let mut app = seq_app();
+        // Twice, for `paint_settled`'s reason: one frame is not a layout, and
+        // the map is sized from whatever the side panel left behind.
+        paint_with_map(&mut app, &ctx, window());
+        let out = paint_with_map(&mut app, &ctx, window());
+        let says = |out: &egui::FullOutput, what: &str| texts(out).iter().any(|(_, s)| s == what);
+        assert!(
+            says(&out, "Map") && says(&out, "Gel"),
+            "the premise: this harness really did draw the central pane"
+        );
+        assert_eq!(
+            map::off_fit(&ctx),
+            None,
+            "the premise: the map opens at fit, so there is nothing to reset"
+        );
+        assert!(
+            !says(&out, "Reset view"),
+            "a permanently present Reset is chrome; it is only right once the \
+             view has moved"
+        );
+
+        // The wheel, with the pointer over the map pane. The panel is on the
+        // right, so the left third of the window is the picture.
+        let over = egui::pos2(300.0, 450.0);
+        for _ in 0..4 {
+            paint_with_map(
+                &mut app,
+                &ctx,
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(over),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, 40.0),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::default(),
+                        },
+                    ],
+                    ..window()
+                },
+            );
+        }
+        // Let the wheel's animation finish before anything is read off it.
+        // egui smooths a scroll over about 0.3 s and the test clock advances a
+        // sixtieth of a second a frame, so a frame painted during it zooms
+        // again -- which is how the reset below first "failed", at 1.06x,
+        // having been undone by the very next frame rather than by any defect.
+        for _ in 0..24 {
+            paint_with_map(&mut app, &ctx, window());
+        }
+        let zoom = map::off_fit(&ctx).expect("the wheel moved the view");
+        assert!(
+            zoom > 1.05,
+            "the premise: the wheel zoomed it somewhere worth losing, not {zoom}x"
+        );
+
+        let out = paint_with_map(&mut app, &ctx, window());
+        assert!(
+            says(&out, "Reset view"),
+            "nothing on screen offers a way back from a {zoom:.1}x map"
+        );
+        assert!(
+            says(&out, &format!("{zoom:.1}x")),
+            "the magnification is not reported, so a map that looks broken does \
+             not say why"
+        );
+
+        map::reset_view(&ctx);
+        let out = paint_with_map(&mut app, &ctx, window());
+        assert_eq!(map::off_fit(&ctx), None, "reset did not reach fit");
+        assert!(
+            !says(&out, "Reset view"),
+            "the control stayed behind after it had nothing left to do"
+        );
+    }
+
     #[test]
     fn a_reflow_keeps_the_top_of_the_viewport_on_the_same_base() {
         let ctx = test_ctx();
@@ -32432,6 +33447,99 @@ mod tests {
                 app.edit.per_row()
             );
         }
+    }
+
+    /// The size control is ONE control, so a wrap never lands inside it.
+    ///
+    /// `A-`, the readout and `A+` are three widgets in a `horizontal_wrapped`
+    /// row, and `horizontal_wrapped` breaks BETWEEN widgets. At the panel
+    /// widths where the chips before the group end just short of it, the row
+    /// broke inside it: `A-` finished one line and the readout and `A+` began
+    /// the next, which reads as two controls and leaves a size beside the
+    /// button that does not set it.
+    ///
+    /// A screenshot cannot hold this, because a screenshot is one width. Where
+    /// the break falls is arithmetic between the chips before the group and the
+    /// group itself, so it is swept: every offered type size against the band
+    /// of panel widths the splitter allows.
+    ///
+    /// **WHAT IS MEASURED IS THE TWO BUTTONS, and not the readout between
+    /// them, for a reason found the hard way.** A `Shape::Text` painted by a
+    /// `Button` lands exactly where its frame is -- measured, glyph x 996.00
+    /// inside a frame at 988.00..1021.38, the 8 pt of `button_padding` -- but
+    /// the galley positions this frame reports for plain `ui.label` text are
+    /// not usable: the four labels of the residue legend below all report the
+    /// same `(988.00, 274.00)`, which is nothing like where they are drawn. So
+    /// asserting "the readout shares a baseline with the buttons" would have
+    /// been a check that cannot pass, and reading it as a split would have
+    /// been a bug reported against working layout code.
+    ///
+    /// The buttons are enough. The readout is laid out BETWEEN them, so a wrap
+    /// anywhere in the group moves `A+` to another row -- and the gap between
+    /// the two frames is asserted wide enough to still hold the readout, which
+    /// is what rules out the one case equal baselines alone would miss.
+    ///
+    /// A fresh `Context` per width is not ceremony: `SidePanel` memoises its
+    /// width against its id, so `layout.panel_w` is honoured as a *default* and
+    /// only on a context's first frame -- which is why the sweeps above build
+    /// both.
+    ///
+    /// **PROVEN TO FAIL: 95 of the 280 swept widths, across all five type
+    /// sizes.** That is also the count with no guard at all, because the first
+    /// guard written for this read `ui.available_width()` -- which on a
+    /// wrapping layout answers "how wide could I be after wrapping", reported
+    /// 284.00 at every width of the sweep, and therefore never fired. The
+    /// comment at the guard records the three numbers that told it apart from
+    /// the room actually left on the line.
+    #[test]
+    fn the_sequence_size_control_is_never_split_by_a_wrap() {
+        let mut split: Vec<String> = Vec::new();
+        let mut seen = 0usize;
+        for &pt in settings::SEQ_PT_CHOICES {
+            let readout = format!("{} pt", fmt_pt(pt));
+            let mut w = App::MIN_PANEL;
+            while w <= App::MIN_PANEL + 330.0 {
+                let ctx = test_ctx();
+                let mut app = seq_app();
+                app.layout.seq_pt = pt;
+                app.layout.panel_w = Some(w);
+                // Two frames, for `paint_settled`'s reason: the first frame is
+                // not the layout. The grid need not settle -- nothing below
+                // this row is read.
+                paint(&mut app, &ctx, window());
+                let out = paint_out(&mut app, &ctx, window());
+                let drawn = texts(&out);
+                let at = |needle: &str| drawn.iter().find(|(_, s)| s == needle).map(|(p, _)| *p);
+                if let (Some(a), Some(b)) = (at(SEQ_SMALLER), at(SEQ_BIGGER)) {
+                    seen += 1;
+                    if (a.y - b.y).abs() > 0.5 {
+                        split.push(format!(
+                            "{pt} pt in a {w} pt panel: {SEQ_SMALLER} on the row at \
+                             y={}, {SEQ_BIGGER} at y={}",
+                            a.y, b.y
+                        ));
+                    } else if b.x - a.x < 40.0 {
+                        split.push(format!(
+                            "{pt} pt in a {w} pt panel: only {} pt between the two \
+                             buttons, which cannot hold {readout:?}",
+                            b.x - a.x
+                        ));
+                    }
+                }
+                w += 6.0;
+            }
+        }
+        assert!(
+            seen >= 250,
+            "the control was painted at only {seen} of the swept widths, so an empty \
+             `split` would prove nothing about where it wraps"
+        );
+        assert!(
+            split.is_empty(),
+            "the size control was broken across two rows at {} of {seen} widths:\n  {}",
+            split.len(),
+            split.join("\n  ")
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -34619,6 +35727,167 @@ ATGAAACGCTAA
         assert!(centre.x > 0.0, "the backbone was found");
     }
 
+    /// The right-click menu is advertised where it exists, and only there.
+    ///
+    /// Three facts, and each one is load-bearing: the Features row says the
+    /// gesture, nothing else does, and there is nothing else to say it ABOUT.
+    /// Before this the application had one `context_menu`, on a feature row,
+    /// and the phrase "right-click" in no label, tooltip or help page.
+    ///
+    /// The count is the half that will rot first. [`click_line`] is shared with
+    /// the map band, so the clause had to stay off it -- but the day the map
+    /// grows a context menu of its own, that reasoning inverts and the band
+    /// SHOULD say so. This fails then, which is the point: it is a note to a
+    /// future author, not a lock.
+    ///
+    /// **PROVEN TO FAIL** both ways, each against the working code: with the
+    /// clause folded into `click_line` instead, `2 literals in the GUI promise
+    /// a right-click menu`; and with a second `context_menu` added to the map
+    /// band, `the GUI has 2 context menus but one tooltip to say so`.
+    #[test]
+    fn only_the_features_row_promises_a_right_click_menu() {
+        assert!(
+            ROW_MENU_TIP.contains("right-click"),
+            "the tip that advertises the gesture does not name it: {ROW_MENU_TIP:?}"
+        );
+
+        let promising: Vec<String> = gui_literals()
+            .into_iter()
+            .filter(|(_, _, lit)| lit.contains("right-click"))
+            .map(|(name, line, lit)| format!("{name}:{line} {lit:?}"))
+            .collect();
+        assert_eq!(
+            promising.len(),
+            1,
+            "{} literals in the GUI promise a right-click menu, and there is one \
+             menu to promise:\n  {}",
+            promising.len(),
+            promising.join("\n  ")
+        );
+
+        // What there is to promise. Counted off the source rather than
+        // remembered, because the wording above is only right while this is 1.
+        let menus: usize = gui_sources()
+            .iter()
+            .map(|(_, body)| body.matches("context_menu(").count())
+            .sum();
+        assert_eq!(
+            menus, 1,
+            "the GUI has {menus} context menus but one tooltip to say so; if the \
+             map grew one, `click_line` is shared with its band and should now \
+             carry the clause that `ROW_MENU_TIP` keeps off it"
+        );
+    }
+
+    /// The find box draws its query in the face the sequence is drawn in.
+    ///
+    /// The box exists to be compared against the sequence pane, and the pane is
+    /// monospaced: in a proportional face `GGCC` and `TTAA` are different
+    /// widths, so a typed query cannot be lined up against anything by eye.
+    ///
+    /// ASSERTED ON THE PAINTED GALLEY, not on the builder call, and a
+    /// screenshot is what forced that: the box's HINT renders proportional and
+    /// looks like the change never landed. It is egui -- a hint is an `Atom`
+    /// carrying its own `RichText`, and `TextEdit::font` is not applied to it
+    /// (only its colour is overridden, in `text_edit/builder.rs`). The typed
+    /// text is the thing this is about, so the typed text is what is measured.
+    ///
+    /// **PROVEN TO FAIL** with the `.font(...)` line removed from the box:
+    /// `the find box draws its query in Proportional`.
+    #[test]
+    fn the_find_box_is_monospaced_like_the_sequence_it_is_compared_against() {
+        const Q: &str = "RYSWNN";
+        let ctx = test_ctx();
+        let mut app = App::blank();
+        app.adopt(doc_named("q.fa"));
+        // The Features tab, so the only thing on screen spelling bases is the
+        // box itself: the sequence grid would draw galleys of its own.
+        app.tab = Tab::Features;
+        app.find.open = true;
+        app.find.query = Q.into();
+        let mut out = paint_out(&mut app, &ctx, window());
+        for _ in 0..2 {
+            out = paint_out(&mut app, &ctx, window());
+        }
+
+        let family = flat_shapes(&out.shapes)
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.job.text == Q => {
+                    Some(t.galley.job.sections[0].format.font_id.family.clone())
+                }
+                _ => None,
+            })
+            .expect("the query is drawn somewhere");
+        assert_eq!(
+            family,
+            egui::FontFamily::Monospace,
+            "the find box draws its query in {family:?}"
+        );
+    }
+
+    /// The empty tab points somewhere instead of stopping.
+    ///
+    /// "Nothing open." was the whole of it. Accurate, and a full stop: the user
+    /// has just picked a tab, been told no, and given no next step and no sign
+    /// that two of the tabs beside it answer with no molecule at all.
+    ///
+    /// The two it now names are checked in the same test, because a signpost
+    /// pointing at a tab that also refuses would be worse than the full stop it
+    /// replaced. `the_library_tab_opens_with_no_document` covers the Library on
+    /// its own account; this adds Reads and ties both to the sentence.
+    ///
+    /// **PROVEN TO FAIL** with the second label removed: `the empty tab says
+    /// "Nothing open." and stops there`.
+    #[test]
+    fn the_empty_tab_names_a_next_step_and_the_tabs_that_need_no_molecule() {
+        let ctx = test_ctx();
+        let say = |tab: Tab| {
+            let mut app = App::blank();
+            app.tab = tab;
+            assert!(app.document().is_none(), "the premise: nothing is open");
+            let mut said: Vec<String> = Vec::new();
+            // Twice: the first pass lays the panel out, as the Library test
+            // beneath this one documents.
+            for _ in 0..2 {
+                let out = ctx.run_ui(window(), |ui| {
+                    app.side_panel(ui);
+                });
+                said = flat_shapes(&out.shapes)
+                    .iter()
+                    .filter_map(|s| match s {
+                        egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            said.join(" | ")
+        };
+
+        let said = say(Tab::Features);
+        assert!(
+            said.contains("Nothing open"),
+            "the premise: this is the arm that refuses: {said}"
+        );
+        assert!(
+            said.contains(OPEN_HINT),
+            "the empty tab says \"Nothing open.\" and stops there: {said}"
+        );
+        assert!(
+            said.contains("Library") && said.contains("Reads"),
+            "the empty tab does not name the two tabs that answer without a molecule: {said}"
+        );
+
+        // And they do answer. A signpost to another refusal is worse than none.
+        for (tab, name) in [(Tab::Library, "Library"), (Tab::Reads, "Reads")] {
+            let s = say(tab);
+            assert!(
+                !s.contains("Nothing open"),
+                "the empty tab sends the user to {name}, which refuses as well: {s}"
+            );
+        }
+    }
+
     /// PROVEN TO FAIL at 528dcd9: the "Nothing open." guard sat above the tab
     /// dispatch and swallowed `Tab::Library` with the other five, while the tab
     /// strip is drawn above the guard — so the user could select the one surface
@@ -35083,6 +36352,65 @@ ATGAAACGCTAA
             .collect();
         Document::from_bytes(format!(">x\n{seq}\n").as_bytes(), name.into(), None)
             .expect("a FASTA of three genes loads")
+    }
+
+    /// The zero-state does not describe rows that are not there.
+    ///
+    /// At `n == 0` the panel used to print "These are suggestions. Nothing is
+    /// added to this document until you accept it, and each one carries where
+    /// it came from." immediately above "Nothing in this molecule matched a
+    /// record in the database." -- an offer and its own refutation, one after
+    /// the other, which sends a reader looking for rows that were never drawn.
+    ///
+    /// The coverage note is asserted present in the SAME breath, because the
+    /// fix is a gate on one sentence and not a quieter zero-state: what the
+    /// database does not hold is most worth saying exactly when nothing
+    /// matched. Deleting both would also make the first half of this test pass.
+    ///
+    /// **PROVEN TO FAIL** with the `n > 0` gate removed:
+    /// `the zero-state offers suggestions it has none of`.
+    #[test]
+    fn the_proposals_zero_state_does_not_describe_rows_that_are_not_there() {
+        const CAVEAT: &str = "These are suggestions";
+        let ctx = test_ctx();
+
+        let mut app = App::blank();
+        // 600 bases that no curated record can match. The premise is asserted
+        // below rather than assumed: a database that grew a poly-AT record
+        // would quietly turn this into a test of the other branch.
+        let seq = "AT".repeat(300);
+        app.adopt(
+            Document::from_bytes(format!(">x\n{seq}\n").as_bytes(), "flat.fa".into(), None)
+                .expect("a flat FASTA loads"),
+        );
+        wait_for_proposals(&mut app);
+        assert_eq!(n_proposals(&app), 0, "the flat molecule matched something");
+
+        let out = paint_out(&mut app, &ctx, window());
+        let drawn: Vec<String> = texts(&out).into_iter().map(|(_, t)| t).collect();
+        let has = |nee: &str| drawn.iter().any(|t| t.contains(nee));
+        assert!(
+            !has(CAVEAT),
+            "the zero-state offers suggestions it has none of"
+        );
+        assert!(
+            has("Nothing in this molecule matched"),
+            "the zero-state does not say that nothing matched"
+        );
+        assert!(
+            has("This database is not comprehensive"),
+            "the zero-state dropped the coverage note, which is the one thing \
+             worth saying when nothing matched"
+        );
+
+        // And the sentence is still there when it has something to be about.
+        let mut app = app_with_proposals();
+        assert!(n_proposals(&app) > 0, "the fixture proposed nothing");
+        let out = paint_out(&mut app, &ctx, window());
+        assert!(
+            texts(&out).iter().any(|(_, t)| t.contains(CAVEAT)),
+            "the panel offers rows without saying they are only suggestions"
+        );
     }
 
     /// An app with that document open and the scan finished.

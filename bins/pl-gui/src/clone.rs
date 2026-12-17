@@ -206,6 +206,15 @@ pub struct Primers {
 }
 
 /// The panel's own state. Outlives a frame; does not outlive its document.
+/// The blunt-ends checkbox, named once.
+///
+/// It is quoted back at the user by the "no sticky ends match" note, and the
+/// two had already drifted: the note said to tick “blunt” and the box has read
+/// “join blunt ends too” for some time. `main.rs`'s own rule for the Molecule
+/// menu items applies here — two literals cannot be kept in step by care, one
+/// const can.
+const BLUNT_BOX: &str = "join blunt ends too";
+
 pub struct Panel {
     /// Where the window opens the first time, refreshed every frame by the
     /// driver. On `Panel` and not a ninth parameter of [`show`], which is
@@ -449,107 +458,107 @@ pub fn show(
             if p.method == Method::Pcr {
                 primer_boxes(ui, p, mol, pal);
             } else {
-            // Enzymes: only the ones that cut, so the list is short and every
-            // entry does something.
-            ui.label(
-                egui::RichText::new(match p.method {
-                    Method::Restriction => "Cut with",
-                    Method::Gibson => "Linearise with (optional)",
-                    // Only the Type IIS enzymes are offered below, so the label
-                    // says which family rather than leaving a user to wonder
-                    // where BamHI went.
-                    Method::GoldenGate => "Cut with (Type IIS only)",
-                    Method::Pcr => unreachable!("handled above"),
-                })
-                .strong(),
-            );
-            ui.horizontal_wrapped(|ui| {
-                for e in pl_enzymes::ENZYMES {
-                    // EITHER molecule, once there are two. An enzyme that cuts
-                    // only the donor is exactly the one a user reaches for when
-                    // the insert has the site and the vector's is somewhere
-                    // else — and it was not on this list at all.
-                    // Golden Gate needs the recognition site to LEAVE with the
-                    // cut — that is the whole of why its junctions carry no
-                    // scar — so a Type IIP enzyme cannot do it, and offering
-                    // fifty that cannot is how a user concludes the method is
-                    // broken.
-                    if p.method == Method::GoldenGate && !e.cuts_outside_its_site() {
-                        continue;
-                    }
-                    let cuts = !pl_enzymes::cut_positions(&mol.seq, mol.topology, e).is_empty()
-                        || donor_mol.is_some_and(|d| {
-                            !pl_enzymes::cut_positions(&d.seq, d.topology, e).is_empty()
-                        });
-                    if !cuts {
-                        continue;
-                    }
-                    let mut on = p.enzymes.contains(e.name);
-                    // The same three channels the other four surfaces use:
-                    // strikethrough, a chip naming the methylase and the count,
-                    // and a sentence on hover. Colour is never the only one.
-                    let v = methylation.get(e.name);
-                    let dead = v.is_some_and(|m| m.all_blocked());
-                    let label = if dead {
-                        egui::RichText::new(e.name).strikethrough().color(pal.warn)
-                    } else {
-                        egui::RichText::new(e.name)
-                    };
-                    let mut resp = ui.checkbox(&mut on, label);
-                    if let Some(m) = v {
-                        resp = resp.on_hover_text(format!(
-                            "{}. This preparation blocks {}.{}",
-                            m.chip(),
-                            m.of_sites(m.blocked),
-                            if m.all_blocked() {
-                                " Selecting it will not cut this molecule."
-                            } else {
-                                ""
-                            }
-                        ));
-                    }
-                    if resp.changed() {
-                        if on {
-                            p.enzymes.insert(e.name.to_string());
-                        } else {
-                            p.enzymes.remove(e.name);
+                // Enzymes: only the ones that cut, so the list is short and every
+                // entry does something.
+                ui.label(
+                    egui::RichText::new(match p.method {
+                        Method::Restriction => "Cut with",
+                        Method::Gibson => "Linearise with (optional)",
+                        // Only the Type IIS enzymes are offered below, so the label
+                        // says which family rather than leaving a user to wonder
+                        // where BamHI went.
+                        Method::GoldenGate => "Cut with (Type IIS only)",
+                        Method::Pcr => unreachable!("handled above"),
+                    })
+                    .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for e in pl_enzymes::ENZYMES {
+                        // EITHER molecule, once there are two. An enzyme that cuts
+                        // only the donor is exactly the one a user reaches for when
+                        // the insert has the site and the vector's is somewhere
+                        // else — and it was not on this list at all.
+                        // Golden Gate needs the recognition site to LEAVE with the
+                        // cut — that is the whole of why its junctions carry no
+                        // scar — so a Type IIP enzyme cannot do it, and offering
+                        // fifty that cannot is how a user concludes the method is
+                        // broken.
+                        if p.method == Method::GoldenGate && !e.cuts_outside_its_site() {
+                            continue;
                         }
-                        p.stale = true;
-                    }
-                }
-            });
-            ui.add_space(4.0);
-            match p.method {
-                Method::Restriction => {
-                    if ui.checkbox(&mut p.blunt, "join blunt ends too").changed() {
-                        p.stale = true;
-                    }
-                }
-                // Golden Gate has neither knob: the blunt policy is meaningless
-                // for a method whose whole point is a chosen four-base overhang,
-                // and homology is not how it joins.
-                Method::GoldenGate => {}
-                Method::Pcr => unreachable!("handled above"),
-                Method::Gibson => {
-                    ui.horizontal(|ui| {
-                        ui.label("homology at least");
-                        // Floored at 12 rather than 1. Below about 20 a chance
-                        // match in a plasmid stops being negligible, and a
-                        // chance match does not give a wrong length — it gives a
-                        // confidently wrong construct. 12 is low enough for
-                        // anyone who really means it and high enough that the
-                        // slider cannot be dragged into nonsense.
-                        let r = ui.add(
-                            egui::DragValue::new(&mut p.homology)
-                                .range(12..=120)
-                                .suffix(" bp"),
-                        );
-                        if r.changed() {
+                        let cuts = !pl_enzymes::cut_positions(&mol.seq, mol.topology, e).is_empty()
+                            || donor_mol.is_some_and(|d| {
+                                !pl_enzymes::cut_positions(&d.seq, d.topology, e).is_empty()
+                            });
+                        if !cuts {
+                            continue;
+                        }
+                        let mut on = p.enzymes.contains(e.name);
+                        // The same three channels the other four surfaces use:
+                        // strikethrough, a chip naming the methylase and the count,
+                        // and a sentence on hover. Colour is never the only one.
+                        let v = methylation.get(e.name);
+                        let dead = v.is_some_and(|m| m.all_blocked());
+                        let label = if dead {
+                            egui::RichText::new(e.name).strikethrough().color(pal.warn)
+                        } else {
+                            egui::RichText::new(e.name)
+                        };
+                        let mut resp = ui.checkbox(&mut on, label);
+                        if let Some(m) = v {
+                            resp = resp.on_hover_text(format!(
+                                "{}. This preparation blocks {}.{}",
+                                m.chip(),
+                                m.of_sites(m.blocked),
+                                if m.all_blocked() {
+                                    " Selecting it will not cut this molecule."
+                                } else {
+                                    ""
+                                }
+                            ));
+                        }
+                        if resp.changed() {
+                            if on {
+                                p.enzymes.insert(e.name.to_string());
+                            } else {
+                                p.enzymes.remove(e.name);
+                            }
                             p.stale = true;
                         }
-                    });
+                    }
+                });
+                ui.add_space(4.0);
+                match p.method {
+                    Method::Restriction => {
+                        if ui.checkbox(&mut p.blunt, BLUNT_BOX).changed() {
+                            p.stale = true;
+                        }
+                    }
+                    // Golden Gate has neither knob: the blunt policy is meaningless
+                    // for a method whose whole point is a chosen four-base overhang,
+                    // and homology is not how it joins.
+                    Method::GoldenGate => {}
+                    Method::Pcr => unreachable!("handled above"),
+                    Method::Gibson => {
+                        ui.horizontal(|ui| {
+                            ui.label("homology at least");
+                            // Floored at 12 rather than 1. Below about 20 a chance
+                            // match in a plasmid stops being negligible, and a
+                            // chance match does not give a wrong length — it gives a
+                            // confidently wrong construct. 12 is low enough for
+                            // anyone who really means it and high enough that the
+                            // slider cannot be dragged into nonsense.
+                            let r = ui.add(
+                                egui::DragValue::new(&mut p.homology)
+                                    .range(12..=120)
+                                    .suffix(" bp"),
+                            );
+                            if r.changed() {
+                                p.stale = true;
+                            }
+                        });
+                    }
                 }
-            }
             }
 
             // THE INSERT, from another tab. Offered only when there is another
@@ -761,7 +770,10 @@ pub fn show(
                     if ui
                         .button("Copy record")
                         .on_hover_text(
-                            "The enzymes, the fragments and where each came from, the                              junctions, the features that travelled and the ones that did                              not — followed by what a plan does not establish about a                              reaction.",
+                            "The enzymes, the fragments and where each came from, the \
+                                junctions, the features that travelled and the ones that did \
+                                not — followed by what a plan does not establish about a \
+                                reaction.",
                         )
                         .clicked()
                     {
@@ -810,6 +822,10 @@ fn primer_boxes(ui: &mut egui::Ui, p: &mut Panel, mol: &Molecule, pal: crate::th
                 .add(
                     egui::TextEdit::singleline(field)
                         .desired_width(360.0)
+                        // Bases, so monospace: it is how a user counts a tail
+                        // and spots a dropped base, and it matches the three
+                        // other boxes in the app that take a sequence.
+                        .font(egui::TextStyle::Monospace)
                         .hint_text("ACGT..."),
                 )
                 .changed()
@@ -1289,9 +1305,7 @@ pub fn plan(
         Some(if blunt {
             "These fragments have no pair of ends that can be sealed.".into()
         } else {
-            "No sticky ends match. Blunt ends are excluded — tick “blunt” to \
-             include them."
-                .to_string()
+            format!("No sticky ends match. Blunt ends are excluded — tick “{BLUNT_BOX}” to include them.")
         })
     } else {
         None

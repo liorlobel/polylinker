@@ -1185,14 +1185,55 @@ jobs:
           # contract cannot be met against. `gh release create` fails on a
           # named asset that does not exist, so the absence is loud.
           test -s artifacts/SHA256SUMS.txt.sig
-          gh release create "$TAG" \
-            --title "Polylinker $TAG" \
-            --notes-file notes.md \
-            --verify-tag \
-            artifacts/polylinker-*.zip \
-            artifacts/polylinker-*.tar.gz \
-            artifacts/polylinker-*.msi \
-            artifacts/polylinker-*.dmg \
-            artifacts/polylinker-*.sha256 \
-            artifacts/SHA256SUMS.txt \
+
+          # The asset list, written once. Both branches below must attach the
+          # same set, and two lists cannot be kept in step by care. An unmatched
+          # glob stays literal here exactly as it did when it was an argument,
+          # so the loudness the paragraph above relies on is unchanged: `gh`
+          # still fails on a named asset that is not there.
+          assets=(
+            artifacts/polylinker-*.zip
+            artifacts/polylinker-*.tar.gz
+            artifacts/polylinker-*.msi
+            artifacts/polylinker-*.dmg
+            artifacts/polylinker-*.sha256
+            artifacts/SHA256SUMS.txt
             artifacts/SHA256SUMS.txt.sig
+          )
+
+          # A RE-RUN OF A FAILED PUBLISH, measured on v0.15.0 (2026-12-17).
+          #
+          # `gh release create` fails with "a release with the same tag name
+          # already exists" whenever anything occupies the tag -- including a
+          # release this job created itself before failing a later step, and
+          # including an empty one made by hand on the Releases page. So
+          # "Re-run failed jobs", the obvious remedy and the one the Actions UI
+          # offers, could never work: the retry's first action was the thing
+          # the first attempt had already done. Four green build jobs then sat
+          # with seven finished archives on the run while the release page
+          # stayed empty, and `/releases/latest/download/SHA256SUMS.txt` --
+          # the URL every installed updater fetches -- answered 404 until a
+          # human deleted the release by hand.
+          #
+          # Attaching to an existing release is not a weaker check. Every
+          # assertion above has already run; `--clobber` REPLACES an asset of
+          # the same name rather than adding a second; and the title and notes
+          # are set on both paths. A re-run therefore converges on exactly the
+          # release a first-time success would have produced.
+          #
+          # What it must not do is invent the tag. `--verify-tag` stays on the
+          # create path, and the upload path is reached only when a release
+          # already exists -- which it cannot without a tag to hang on.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "A release already exists on $TAG. Attaching to it rather than creating it."
+            gh release edit "$TAG" \
+              --title "Polylinker $TAG" \
+              --notes-file notes.md
+            gh release upload "$TAG" --clobber "${assets[@]}"
+          else
+            gh release create "$TAG" \
+              --title "Polylinker $TAG" \
+              --notes-file notes.md \
+              --verify-tag \
+              "${assets[@]}"
+          fi

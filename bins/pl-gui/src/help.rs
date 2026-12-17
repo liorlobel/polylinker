@@ -172,6 +172,14 @@ pub struct Panel {
     pub page: Page,
 }
 
+/// How tall the scrolling page may get on a screen with room for it.
+const BODY_MAX_H: f32 = 420.0;
+
+/// And the least it is ever given, when the chip rows above have taken most of
+/// a short window. Below this the page is not a page, and the right answer is
+/// to let the window's own scrollbar run rather than to shrink further.
+const BODY_MIN_H: f32 = 120.0;
+
 impl Default for Panel {
     fn default() -> Self {
         Panel { page: Page::About }
@@ -192,7 +200,7 @@ pub fn version() -> String {
 }
 
 /// Draw the window. Returns false when the user has closed it.
-pub fn show(ctx: &egui::Context, p: &mut Panel, dark: bool) -> bool {
+pub fn show(ctx: &egui::Context, p: &mut Panel, home: egui::Pos2, dark: bool) -> bool {
     let pal = crate::theme::Palette::of(dark);
     let mut open = true;
     egui::Window::new("Help")
@@ -200,6 +208,19 @@ pub fn show(ctx: &egui::Context, p: &mut Panel, dark: bool) -> bool {
         .resizable(true)
         .default_width(760.0)
         .default_height(520.0)
+        // See `App::panel_home`. egui memoises a window's position from the
+        // available rect of the frame it is FIRST shown in, and on that frame
+        // the panels have not been laid out -- so without this the window
+        // opens across the toolbar. `clone`, `design` and `mutate` were given
+        // this in the same pass that introduced `panel_home`; Help and the
+        // feature editor were the two it missed.
+        .default_pos(home)
+        // And a ceiling, for the same reason `mutate` has one: `default_height`
+        // is 520 and a window grows to fit its contents, so at the app's own
+        // minimum window (990x560) the licence pages ran past the bottom of the
+        // display with the chip rows and the title bar above them. `max_height`
+        // is what makes the body scroll instead of the window overflow.
+        .max_height((ctx.content_rect().bottom() - home.y - 16.0).max(240.0))
         .show(ctx, |ui| {
             // ONE COLUMN: a wrapped row of chips, then the page.
             //
@@ -252,7 +273,13 @@ pub fn show(ctx: &egui::Context, p: &mut Panel, dark: bool) -> bool {
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("help-body")
-                .max_height(420.0)
+                // 420 is the ceiling on a tall screen. On a short one the
+                // window's own `max_height` above is lower than that, and a
+                // fixed 420 here would ask for more room than the window has
+                // -- which is how the body came to be drawn past the bottom
+                // edge. `available_height` is what the chip rows and the
+                // separator left, so take whichever of the two is smaller.
+                .max_height(BODY_MAX_H.min(ui.available_height()).max(BODY_MIN_H))
                 .show(ui, |ui| match &p.page {
                     Page::About => about(ui, pal),
                     Page::Licence(i) => {
