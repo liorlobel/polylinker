@@ -2008,6 +2008,97 @@ FEATURES             Location/Qualifiers
         }
     }
 
+    /// `docs/MCP.md` is the page a reader configures a client from, and the
+    /// table in it is a list of tool names. A list of names kept by hand beside
+    /// a list of names kept by the code is the oldest way for documentation to
+    /// start lying: add a tool and the page silently describes the server one
+    /// release ago, which is worse than no page, because a reader who finds
+    /// nine tools where the page promised ten blames their own configuration.
+    ///
+    /// THE CONTRACT IS THE ROW SHAPE: in that file, and only in the tool table,
+    /// a line begins with "| `". Every other table there starts its rows with a
+    /// word. If a future row breaks that, this test fails loudly rather than
+    /// quietly checking nothing — which is the failure mode it exists to
+    /// prevent in the first place.
+    ///
+    /// PROVEN TO FAIL, four ways, with the message each one produced:
+    /// deleting the `methods` row gives `docs/MCP.md does not document:
+    /// methods`; renaming the `digest` row to `digests` gives `docs/MCP.md does
+    /// not document: digest` -- the MISSING check fires first, so the renamed
+    /// row is reported as the absence it is and not as an invention; adding a
+    /// row for a tool nobody wrote gives `docs/MCP.md documents tools that do
+    /// not exist: simulate_gel`; and prefixing every row so none starts with
+    /// "| `" gives `no tool table found in docs/MCP.md`.
+    #[test]
+    fn the_mcp_page_documents_exactly_the_tools_that_exist() {
+        const PAGE: &str = include_str!("../../../docs/MCP.md");
+
+        let documented: Vec<&str> = PAGE
+            .lines()
+            .filter_map(|l| l.strip_prefix("| `"))
+            .filter_map(|r| r.split('`').next())
+            .collect();
+        assert!(
+            documented.len() > 5,
+            "no tool table found in docs/MCP.md -- its rows no longer start \
+             with \"| `\", so this test was checking nothing"
+        );
+
+        let r = req(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+        let tools = r
+            .get("result")
+            .unwrap()
+            .get("tools")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let real: Vec<&str> = tools
+            .iter()
+            .map(|t| t.get("name").unwrap().as_str().unwrap())
+            .collect();
+
+        let missing: Vec<&&str> = real.iter().filter(|n| !documented.contains(n)).collect();
+        assert!(
+            missing.is_empty(),
+            "docs/MCP.md does not document: {}",
+            missing.iter().map(|n| **n).collect::<Vec<_>>().join(", ")
+        );
+        let invented: Vec<&&str> = documented.iter().filter(|n| !real.contains(n)).collect();
+        assert!(
+            invented.is_empty(),
+            "docs/MCP.md documents tools that do not exist: {}",
+            invented.iter().map(|n| **n).collect::<Vec<_>>().join(", ")
+        );
+
+        // The page spells the count out twice in prose, where no table keeps it
+        // honest.
+        const WORDS: &[&str] = &[
+            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve",
+        ];
+        let word = WORDS
+            .get(real.len())
+            .unwrap_or_else(|| panic!("{} tools and no word for it", real.len()));
+        for phrase in [
+            format!("{word} read-only tools"),
+            format!("lists {word} tools"),
+        ] {
+            assert!(
+                PAGE.contains(&phrase),
+                "there are {} tools, so docs/MCP.md should say \"{phrase}\"",
+                real.len()
+            );
+        }
+
+        // The revision the server declares, quoted on the page a reader pastes
+        // its client configuration from.
+        assert!(
+            PAGE.contains(PROTOCOL),
+            "docs/MCP.md does not quote the protocol revision {PROTOCOL} that \
+             this server declares"
+        );
+    }
+
     #[test]
     fn no_tool_can_write_anything() {
         // Every tool here reads. An assistant driving a tool server is exactly

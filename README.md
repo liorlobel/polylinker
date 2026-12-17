@@ -8,8 +8,8 @@ sends a sequence anywhere.
 
 > **Status: pre-release.** The desktop app, the `pl` command line, the browser
 > build, Python bindings and an MCP server all work today, across 23 workspace
-> crates and 191,226 lines of Rust, 110,034 of it dependency-free (159 `.rs`
-> files under `crates/` and `bins/`), with 2,299 `#[test]` functions and a
+> crates and 191,317 lines of Rust, 110,125 of it dependency-free (159 `.rs`
+> files under `crates/` and `bins/`), with 2,300 `#[test]` functions and a
 > 78-step gate (`Step` invocations in `tools/ci.ps1`) that cross-checks the
 > answers against Biopython, pydna, SciPy and the SEGUID reference
 > implementation. Counted 2026-08-10, and recounted on every test run since:
@@ -136,7 +136,7 @@ Each ships before the app, stands alone, and survives the app.
 | [`reference/python/snapdna.py`](reference/python/snapdna.py) | Reader + writer, stdlib only. **Byte-exact round-trip on 41/41 files.** |
 | [`reference/python/ab1_probe.py`](reference/python/ab1_probe.py) | ABIF (`.ab1`) chromatogram reader. Parses 374/394 real traces. |
 | [`docs/PLAN.md`](docs/PLAN.md) | The architecture and roadmap this repo is built from. |
-| [`bins/pl-mcp`](bins/pl-mcp) | **MCP server**, read-only, no dependencies — so an assistant can ask about a plasmid without being able to overwrite one. |
+| [`bins/pl-mcp`](bins/pl-mcp) | **MCP server**, read-only, no dependencies — so an assistant can ask about a plasmid without being able to overwrite one. Ten tools over JSON-RPC on stdin and stdout; `no_tool_can_write_anything` holds the absence of a write tool by reading the tool names, because there is no undo across a process boundary. It ships in every release beside `pl` and `polylinker`, and `tools/check-msi.ps1` and `tools/check-archive.ps1` assert it is in the MSI and the archive on every push. Because it speaks stdio it has to share a machine with its client: Claude Desktop and Claude Code launch it, the browser and phone apps cannot, and reaching those would mean giving this server its first dependency and its first listening socket. [`docs/MCP.md`](docs/MCP.md) is the page to configure a client from — the install path per platform, the config entry, what each tool answers, and the six things it cannot do. |
 | [`crates/pl-py`](crates/pl-py) | **Python bindings** (PyO3, abi3), so a script already using Biopython can call the parts that are hard to get right without being rewritten. |
 | [`docs/AUDIT-2026-07-28.md`](docs/AUDIT-2026-07-28.md) | A 123-agent audit of the whole workspace: 90 confirmed findings, 19 refuted, 90 of 90 fixed. Kept in the repo because the findings that mattered most were **checks that could not fail**, and that is worth being public about. |
 | Windows installer | **`polylinker-<version>-windows-x64.msi`**, and since 2026-08-14 **`polylinker-<version>-windows-arm64.msi`** beside it — one package per architecture, because a PE is single-architecture and Windows has no `lipo`. Both come out of [`tools/build-msi.ps1`](tools/build-msi.ps1) and the one [`tools/installer/Polylinker.wxs`](tools/installer/Polylinker.wxs); the row below is about how much less is known about the ARM64 one. Installs for you alone by default — no administrator, no elevation prompt — with "for everyone" offered for machines where you are one. The installer itself contacts nothing, and it registers no service, no scheduled task and no auto-updater: nothing it puts on the machine ever runs on its own. ([`tools/ci.ps1`](tools/ci.ps1) fails the build if any network or scheduling facility appears anywhere under `tools/installer/`.) It **adds** Polylinker to the "Open with" list for eight sequence formats and takes none of them away from SnapGene or anything else you already use. The MSI carries no file list of its own: it is generated from the same `SHA256SUMS.txt` the archive is verified against, because a second list is how a licence text stops shipping. The readable [`Install-Polylinker.ps1`](tools/installer/Install-Polylinker.ps1) still ships inside the zip for anyone who would rather run something they can read. See [`docs/RELEASING.md`](docs/RELEASING.md). |
@@ -345,7 +345,7 @@ UI being clipped. That artifact cost real time here and produced a bug report
 for a bug that did not exist. `PL_GUI_DEBUG_GEOMETRY=1` prints what the app
 believes its own geometry is, which is the number to trust.
 
-### One core, three surfaces
+### One core, five surfaces
 
 ```
 crates/pl-core ─ pl-enzymes ─ pl-fileio ─┬─ bins/pl        native CLI    (365 KB)
@@ -353,8 +353,12 @@ crates/pl-core ─ pl-enzymes ─ pl-fileio ─┬─ bins/pl        native CLI 
                                                               └─ inlined into one HTML file
 ```
 
-Correctness lives in one place. The CLI, the browser tool and any future GUI are
-distribution, not logic.
+Correctness lives in one place. The CLI, the browser tool, the desktop app
+([`bins/pl-gui`](bins/pl-gui)), the MCP server ([`bins/pl-mcp`](bins/pl-mcp)) and
+the Python bindings ([`crates/pl-py`](crates/pl-py)) are distribution, not logic.
+This said "any future GUI" and "three surfaces" until 2026-12-17, which stopped
+being true the day the desktop app shipped; the diagram above is still only the
+two targets whose sizes have been measured.
 
 ### What the sequence itself tells you
 
