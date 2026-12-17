@@ -31163,6 +31163,14 @@ mod tests {
     /// the genome cost 1807.059 ms a frame against the plasmid's 10.851
     /// ```
     ///
+    /// That transcript is also, unintentionally, the evidence for a second
+    /// defect: the record stops mid-sentence. It carried an embedded newline,
+    /// so what follows `7.396 ms/frame,` is not the rest of the measurement --
+    /// `on ... ratio`, the comparison the test exists to make -- but the
+    /// assertion message from the next line. The record is one line now, and
+    /// `the_perf_measurements_reach_the_log_on_a_passing_run` keeps it that
+    /// way.
+    ///
     /// 167x against the 5x bound below. A regression of this class is caught
     /// HERE and not at plasmid scale, because the fixture's CDSs are ~870 bp in
     /// both molecules and only the molecule-sized work separates them --
@@ -31191,7 +31199,7 @@ mod tests {
         let b = frame_ms(&mut big, &ctx, 30);
         let feats = big.document().unwrap().molecule().features.len();
         eprintln!(
-            "PERF genome 4,641,652 bp / {feats} features: tracks off {b_off:.3} ms/frame, \n             on {b:.3} ms/frame; the plasmid with tracks on is {a:.3} ms/frame, ratio {:.2}x",
+            "PERF genome 4,641,652 bp / {feats} features: tracks off {b_off:.3} ms/frame, on {b:.3} ms/frame; the plasmid with tracks on is {a:.3} ms/frame, ratio {:.2}x",
             b / a.max(1e-6)
         );
         assert!(feats > 4_000, "the premise: a genome's worth of CDSs");
@@ -31200,6 +31208,139 @@ mod tests {
             "the genome cost {b:.3} ms a frame against the plasmid's {a:.3}"
         );
         let _ = b_off;
+    }
+
+    /// The measurements reach the log on a PASSING run, not only on a failing
+    /// one.
+    ///
+    /// Four tests in this file time something and print a record prefixed
+    /// `PERF `: the ORF scan, the two amino-acid-track frame costs, and the
+    /// donor clone. Every one of those numbers was invisible in CI, because it
+    /// is captured twice. libtest withholds a passing test's output, and
+    /// `tools/ci.ps1`'s `CargoTest` keeps `$out` and writes it only when the
+    /// exit code is non-zero. So a green gate recorded the VERDICT of each
+    /// bound -- "under 5.0x" -- and never the number behind it, and the only
+    /// reading anybody has actually seen on a CI machine is the 6.339x that
+    /// sent the plasmid test back to the bench, seen because that run went red.
+    /// A margin nobody can read is the shape of a check that cannot fail.
+    ///
+    /// Two halves make the number show, and NEITHER WORKS ALONE, so this test
+    /// pins both:
+    ///
+    ///   1. `Step 'unit tests'` passes `--show-output`, which prints the
+    ///      captured output of successful tests. Without it libtest has
+    ///      already thrown the record away before the gate sees anything.
+    ///   2. `CargoTest` forwards the matching lines out of `$out`. Without it
+    ///      the flag only fills a buffer the gate discards on success.
+    ///
+    /// A RECORD MUST BE ONE LINE, because that forwarder is line-oriented. Two
+    /// of the four carried an embedded newline and would arrive in halves --
+    /// the genome record would lose its `on ... ratio` clause, which is the
+    /// whole of what it measures.
+    ///
+    /// The two literals that are exactly the bare prefix are skipped: one is
+    /// the exemption in `no_user_visible_string_has_a_runaway_gap_in_it`, the
+    /// other is this test's own search needle, which the scan below finds in
+    /// its own source. Neither is a record.
+    ///
+    /// `gui_literals` is not reused for the scan: it cuts every source at
+    /// `#[cfg(test)]` + `mod tests {` and keeps only what precedes it, so it
+    /// cannot see a single one of these records. (That is also why its
+    /// exemption for them can never fire.)
+    ///
+    /// # PROVEN TO FAIL, all four ways, each watched before being kept
+    ///
+    /// Restoring the newline the genome record used to carry:
+    ///
+    /// ```text
+    /// the record(s) beginning at line(s) [31194] carry a newline, so the
+    /// gate's line filter forwards only the first half of each
+    /// ```
+    ///
+    /// Taking `--show-output` back off the gate step:
+    ///
+    /// ```text
+    /// the gate's unit-test step does not open libtest's capture, so every
+    /// measurement is discarded before the gate can see it:
+    /// Step 'unit tests'    { CargoTest --workspace --lib --bins }
+    /// ```
+    ///
+    /// Deleting the forwarding loop from `CargoTest`:
+    ///
+    /// ```text
+    /// tools/ci.ps1 no longer forwards the measurement lines, so the capture
+    /// is opened into a buffer the gate throws away on success
+    /// ```
+    ///
+    /// And breaking the scan itself, which is the floor's whole job:
+    ///
+    /// ```text
+    /// the scan found 1 measurement record(s) in this file, so either it is
+    /// broken or the measurements have gone -- and a run that measures
+    /// nothing proves nothing
+    /// ```
+    ///
+    /// One, not zero, in that last one: a mangled needle stops being the bare
+    /// prefix and so counts itself. The floor is 4 and the margin absorbs it.
+    #[test]
+    fn the_perf_measurements_reach_the_log_on_a_passing_run() {
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"),
+        )
+        .expect("this file");
+        let b = src.as_bytes();
+        let mut records = 0usize;
+        let mut split: Vec<usize> = Vec::new();
+        let mut i = 0usize;
+        while let Some(k) = src[i..].find("\"PERF ") {
+            let start = i + k + 1;
+            let mut j = start;
+            while j < b.len() && b[j] != b'"' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            let lit = &src[start..j.min(src.len())];
+            i = j + 1;
+            if lit == "PERF " {
+                continue;
+            }
+            records += 1;
+            // A newline the record PRINTS, which in the source is the two
+            // characters `\` and `n`. A `\` before a real newline is a
+            // continuation and prints nothing, so it is not one.
+            if lit.contains("\\n") {
+                split.push(src[..start].matches('\n').count() + 1);
+            }
+        }
+
+        // A floor, for the reason every other floor in this tree has one: a
+        // scan that stopped matching would find nothing and call it clean.
+        assert!(
+            records >= 4,
+            "the scan found {records} measurement record(s) in this file, so \
+             either it is broken or the measurements have gone -- and a run \
+             that measures nothing proves nothing"
+        );
+        assert!(
+            split.is_empty(),
+            "the record(s) beginning at line(s) {split:?} carry a newline, so \
+             the gate's line filter forwards only the first half of each"
+        );
+
+        const GATE: &str = include_str!("../../../tools/ci.ps1");
+        let step = GATE
+            .lines()
+            .find(|l| l.starts_with("Step 'unit tests'"))
+            .expect("tools/ci.ps1 has no step called 'unit tests' any more");
+        assert!(
+            step.contains("--show-output"),
+            "the gate's unit-test step does not open libtest's capture, so \
+             every measurement is discarded before the gate can see it: {step}"
+        );
+        assert!(
+            GATE.contains("-match '^PERF '"),
+            "tools/ci.ps1 no longer forwards the measurement lines, so the \
+             capture is opened into a buffer the gate throws away on success"
+        );
     }
 
     /// What `clone_donors` actually copies, per frame, with a genome on the
@@ -31218,6 +31359,10 @@ mod tests {
     /// panicked: assertion failed: bytes <= 300 * 1024
     /// ```
     ///
+    /// Quoted as it was seen. The record is a single line now, for the reason
+    /// `the_perf_measurements_reach_the_log_on_a_passing_run` gives, so the
+    /// two halves above arrive together.
+    ///
     /// The bound was wrong because its premise was: the bench is not restricted
     /// to plasmids, and this file says so in three other places (`close_tab`'s
     /// doc, `restore_session`'s, `design.rs`). The 4.6 Mb *E. coli* genome is
@@ -31229,7 +31374,8 @@ mod tests {
     /// are a property of the bench and the time is a property of the machine:
     /// the 2.792 ms above is a debug build, and release measures 2.112 ms/call
     /// on the same bench — barely faster, because this is memcpy and allocation
-    /// rather than code. Run with `--nocapture` for both.
+    /// rather than code. The gate prints this record on a passing run; to see
+    /// it locally, run with `--show-output` (or `--nocapture`).
     ///
     /// The accounting is the heap this clone has to duplicate: the sequence,
     /// plus every feature's name, key, segment vector and qualifiers. It
@@ -31270,8 +31416,8 @@ mod tests {
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(N);
         eprintln!(
-            "PERF clone_donors: {} donor, {} seq bytes + {feats} features\n  \
-             = {bytes} bytes per call, {ms:.3} ms/call",
+            "PERF clone_donors: {} donor, {} seq bytes + {feats} features = {bytes} bytes \
+             per call, {ms:.3} ms/call",
             donors.len(),
             mol.seq.len()
         );
