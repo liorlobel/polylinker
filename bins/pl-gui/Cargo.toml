@@ -53,6 +53,7 @@ pl-primer.workspace = true
 pl-sanger.workspace = true
 pl-scan.workspace = true
 pl-thermo.workspace = true
+pl-seqstat.workspace = true
 
 # The update check, reached from exactly one module: `src/update.rs`.
 #

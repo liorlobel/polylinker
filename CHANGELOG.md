@@ -25,6 +25,255 @@ which.
 
 ## [Unreleased]
 
+### Added
+
+- **What changed between two sequences, and what it does.** A new verb,
+  `pl diff`, a new module `pl_sanger::consequence`, a new MCP tool
+  `compare_molecules`, and the same answer added to `pl sanger` and to the
+  GUI's Reads panel.
+
+  `pl sanger` could already place a read on a reference and list the columns
+  that differ. Two things were missing from that list, and both are the kind of
+  gap that produces a confident wrong answer rather than no answer:
+
+  - **One event was reported as many.** A thirty-base deletion came back as
+    thirty rows. "Thirty differences" and "one difference, thirty bases long"
+    are different claims about a clone. Runs of adjacent columns are now merged
+    into one finding, across the origin of a circular molecule as well as
+    inside it.
+  - **A base position is not an answer to "did my clone work?"** Whether the
+    protein survives is. Each difference is now reported against the coding
+    regions the reference annotates — synonymous, missense, premature stop,
+    frameshift, in-frame indel, start lost, stop lost — honouring
+    `/codon_start` and each feature's own `/transl_table`, and accounting for
+    the strand the gene is on. The effect is computed by applying the change,
+    re-extracting the coding sequence and re-translating it, not by codon
+    arithmetic: that is what makes a substitution spanning a codon boundary, an
+    indel at a splice junction and a minus-strand gene come out right without
+    three separate cases to get wrong.
+
+  `pl diff` is that comparison between two files rather than between a
+  chromatogram and a file. It reuses `pl-sanger`'s aligner rather than adding a
+  second one, so the traceback budget that stops a large pair from asking for
+  memory the machine does not have applies here too, and a pair too large to
+  align is reported as declined rather than as unchanged.
+
+  **Rotation is handled, and it is the headline.** A circular molecule has no
+  first base; two files of one plasmid saved by different programs routinely
+  start at different points, and comparing them directly says every base
+  changed. That is now reported as *identical — the same sequence written from
+  a different origin*, with the turn named.
+
+  Two boundary cases are pinned by tests because each is wrong in the direction
+  that makes a usable clone look ruined: bases inserted immediately before a
+  start codon change the ribosome binding site and not the protein, so they are
+  not counted as coding; and a difference the basecaller cannot stand behind
+  raises no alarm about a protein, matching the row the panel already greys
+  out.
+
+- **What a sequence is made of, and what the protein it encodes will weigh.** A
+  new crate, `pl-seqstat`, and a new verb, `pl seqstat`. Four questions this
+  tree could compute the inputs to and never answered:
+
+  - **Protein properties** from any chain of residues: average and
+    monoisotopic mass, isoelectric point, molar extinction at 280 nm both
+    reduced and with cystines, A280 of a 1 g/L solution, GRAVY, the aliphatic
+    index and the instability index. This is the set a cloner needs *after*
+    deciding a reading is real — what the band will run at, and how to
+    quantify the protein once it is purified.
+  - **Composition**: base counts, GC content, third-position GC, and GC skew
+    in windows with a cumulative curve, wrapping the origin on a circular
+    molecule.
+  - **Codon usage**: counts, frequency per thousand, and RSCU, with the
+    synonymous families derived from whichever of the 27 NCBI tables was used
+    rather than assumed to be the standard one. Under table 1 `TGA` is a stop
+    and tryptophan has one codon; under table 4 it is tryptophan and has two,
+    so a module that hard-coded table 1 computes the wrong families on any
+    mitochondrial CDS and the numbers look fine.
+  - **Repeats**: homopolymer runs, direct repeats and inverted repeats, which
+    are the three shapes that make a construct hard to synthesise and hard to
+    keep — slippage, RecA-dependent deletion between direct repeats, and
+    hairpins that stall a polymerase.
+  - **Translation-initiation context**: the Kozak bases around a eukaryotic
+    start codon, classified the coarse way Kozak's own mutagenesis supports,
+    and the best Shine–Dalgarno-like stretch upstream of a bacterial one with
+    its spacing. A classification and a spacing, deliberately **not a
+    predicted expression level** — the measured relationship between either
+    motif and protein yield is real but weak and condition-dependent, and a
+    number would imply a precision that does not exist. A start codon too
+    close to the start of its own record reports its context as *unknown*
+    rather than *weak*, because a CDS annotated from base 1 has a 5′ UTR that
+    is simply not in the file.
+
+  **Every number is reported with what it was computed from.** Three of the
+  four numbers this field gets wrong are wrong the same way, through a
+  denominator that silently excluded something: `(G+C)/length` counts `N`s in
+  the denominator and not the numerator, so masking a region *lowers* the
+  reported GC of a sequence nobody edited; a mass summed over a chain holding
+  an `X` understates it by however many residues were skipped; an instability
+  index over a residue the 1990 survey never measured reads a missing weight
+  as zero and drifts towards "stable". So a GC fraction carries the bases it
+  is over, a mass carries how many residues it could not weigh, and the
+  instability index is `None` rather than optimistic. The fourth, the
+  isoelectric point, lies differently — bisection cannot report a pI outside
+  the pH interval it searches, so a chain that titrates past the edge is
+  reported *at* the edge and says so.
+
+  **CAI is deliberately absent.** It is defined against a reference set of
+  highly expressed genes from a particular organism, and the answer changes
+  with the reference. Shipping one would mean either redistributing a codon
+  usage database — the licensing question this tree already answers "no" to
+  for REBASE — or inventing a reference and not saying which. A CAI printed
+  without naming its reference set cannot be reproduced.
+
+  The constants are **generated, not typed**: `tools/gen-protein-tables.py`
+  reads the residue masses, the Kyte & Doolittle scale, the Guruprasad
+  dipeptide weights and the pK set out of Biopython, which is the same
+  licence-clean source `pl-thermo` already draws its nearest-neighbour
+  parameters from. That matters more than it sounds: the table was emitted
+  with two decimal places at first, which rounded the one entry in four
+  hundred that carries a third — `DIWV['F']['Y']`, 33.601 — to 33.60. That is
+  0.001 per `FY` dipeptide, invisible on a single pair, and a disagreement
+  with Biopython on ten of the 136 generated chains, every one of them
+  aromatic-rich. `the_table_keeps_the_precision_it_was_generated_with` is the
+  guard that noticed.
+
+  `reference/python/tests/xcheck_seqstat.py` drives the binary against
+  Biopython over 185 generated sequences — empty and single-residue chains,
+  poly-D and poly-R whose pI is outside the searchable interval, chains
+  holding `X`, `B`, `Z`, `U` and `O`, all-`N` sequences, and masked sequences
+  where the naive GC is wrong in a way that looks right. It runs in the
+  `oracles` job.
+
+  Reachable from all three surfaces: `pl seqstat`, the MCP tool
+  `sequence_statistics`, and the editor.
+
+- **The editor says what a selected CDS weighs.** Choosing a feature with a
+  reading now draws `273 aa · 30.9 kDa · pI 9.46 · A280 0.84 at 1 g/L` beside
+  the *Copy protein* button — where the band will run, where it sits on an IEF
+  strip, and what an A280 means for it. All three were computable from
+  residues that panel already produced, and none of them was anywhere in the
+  program. A protein with no tryptophan, tyrosine or cystine says *no A280*
+  rather than omitting the figure: the absence is the thing to know before
+  reaching for a spectrophotometer.
+
+  It reports **internal** stops, never a trailing one. That distinction was
+  found by looking at the output rather than by reasoning about it: the line
+  drew `14 internal stop(s)` for a demo feature whose reading genuinely has
+  fourteen — Biopython agrees, the file's CDSs are a rendering fixture and
+  encode nothing — and the same code would have drawn `1 internal stop(s)`
+  under every correctly annotated CDS in existence, because a complete CDS
+  ends in a stop. `ProteinStats::trailing_stop` and `internal_stops()` keep
+  the two apart across all three surfaces.
+
+- **`pl digest --absent-from <file>`: what cuts this once and not that.**
+  `--unique` answers half the question a cloner asks — an enzyme that
+  linearises the backbone cleanly — and the other half, *and leaves my insert
+  alone*, is a statement about a **second molecule**, so no filtering of one
+  digest can produce it. That is why this tree could report unique cutters
+  correctly and still not answer the question the Enzymes tab exists to serve.
+
+  ```
+  pl digest vector.gb --unique --absent-from insert.gb
+  ```
+
+  The other molecule is fully digested rather than motif-searched, so a site
+  that exists only across the origin of a circular insert counts as a site.
+  The header names what the absence is claimed against, because "absent" means
+  nothing without it, and an empty second molecule is refused rather than
+  treated as proof of absence. Checked against Biopython: of the 28 unique
+  cutters in the demo construct, the two it removes for a random 600 bp insert
+  are PvuII and SacII, and Biopython finds exactly one site for each in that
+  insert.
+
+- **CpG content and islands** (`pl seqstat --cpg`). CpG count, the
+  observed/expected ratio with the denominator it was computed from, and
+  islands by the Gardiner-Garden & Frommer criteria. `pl_core::Methylation`
+  already carried a `cpg` flag, and its own comment records that **26 of the
+  34 (enzyme, methylase) pairs** that block cleavage here are CpG — so the
+  tree already knew CpG decides whether a digest works, and could not say
+  where a single one was.
+
+  **Two caveats are printed, not buried**, because without them the numbers
+  mislead:
+
+  - *An island call only means something in CpG-depleted DNA.* The criteria
+    exist for vertebrate genomic DNA, eroded to about a fifth of expectation
+    by methylation. Unbiased sequence sits at 1.0 — measured, 0.989/1.031/1.009
+    for 20 kb of random DNA at 40/50/60% GC — so on a synthetic construct,
+    which is most of what this program opens, anything at 50% GC clears both
+    thresholds for no reason at all. `pl seqstat --cpg` says so whenever the
+    ratio is near 1, and `Cpg::looks_depleted` is how a caller tells the two
+    situations apart.
+  - *Island edges have window resolution.* They are where qualifying windows
+    start and stop, so they are accurate to about `min_len`, not to the base.
+    A consequence nobody expects: **stricter criteria can report a larger
+    region**, because raising the minimum length also widens the window. With
+    Takai & Jones, 100 A + 300 bases of CG repeat + 100 A comes back as all
+    500 bases of island, poly-A included — the thresholds genuinely are met
+    over that window.
+
+- **Rho-independent terminators** (`pl seqstat --terminators`): a GC-rich
+  hairpin followed by a U-tail, which is how bacterial transcription stops.
+  Absent until now — all 55 occurrences of "terminator" in the tree were
+  record terminators or GenBank feature labels, never detection. It matters
+  because transcription that does not stop runs into whatever is downstream,
+  and a construct then expresses less than its promoter suggests while nothing
+  about the gene looks wrong.
+
+  **Stems are allowed mismatches, because real ones have them.** The first
+  version required perfect pairing and could not find the T7 terminator that
+  every pET vector carries: that sequence has no perfect stem of even four
+  base pairs anywhere in it. Its hairpin appears at two mismatches. A stem may
+  not *end* on a mismatch at either end — the outer tip because that is not
+  stem, the inner because a mismatch next to the loop is simply a larger loop,
+  and reporting it as stem finds the same hairpin twice.
+
+  Every stem length is scored rather than only the longest that pairs. Taking
+  the longest looks right and destroys what is being looked for: a terminator
+  is followed by a T-tail and often preceded by an A-rich run, A pairs with T,
+  so a greedy walk runs out of the stem and eats its own tail — and the
+  candidate is then discarded for having no tail. A real 5 bp stem followed by
+  TTTT was invisible for exactly this reason.
+
+  What is reported is geometry — stem, loop, mismatches, stem GC, tail T — and
+  a crude ranking built only from those. **No termination efficiency**, because
+  that depends on free energy and on the polymerase, and published predictors
+  disagree with each other and with experiment often enough that a percentage
+  would be an invention.
+
+### Changed
+
+- **The File tab's GC row now says what it is over.** It read `50.4%` beside a
+  `length` row, and a reader reasonably assumes that is a percentage of the
+  length. It is not — `Composition::gc_percent` has always divided by the
+  bases whose identity is *known*, which is the right denominator — but on a
+  masked or draft sequence the two differ and nothing said so. A 400 bp
+  sequence with a 100 bp masked block now reads `49.0%  over 300 of 400
+  bases`. The denominator appears only when it differs from the length, so
+  ordinary molecules are unchanged. The same pass removed a second O(n)
+  composition scan per frame: `gc_percent()` built one and the `ambiguous` row
+  built another, over a sequence that can be 4.64 Mb.
+
+- **Codon usage and GC3 are computed over CDS features, not over raw bases.**
+  First written to read the whole molecule from base 1 in frame 0, which on a
+  3,180 bp plasmid treats promoters, an origin and two CDSs in different
+  frames as one reading and reports a codon table for a frame that encodes
+  nothing. It was not a harmless default: over raw bases the demo construct
+  reported `GGA` as strongly avoided at RSCU 0.46, and over its actual CDSs no
+  codon is strongly avoided at all. Each CDS is now counted in its own frame
+  and the counts summed — joining them first would let one ragged annotation
+  shift the frame of every CDS after it, which is the failure that produces a
+  plausible table of nonsense. A molecule with no CDS annotation is told so
+  rather than given the frame-0 answer.
+
+- `docs/RELEASING.md` said the version appears in **seventeen** places in
+  `Cargo.toml` and that the grep must print 17. It is one per crate, so adding
+  one made it eighteen. The number is now correct and the comment says that
+  adding a crate changes it, because the grep in step 1 was the only thing
+  standing between that and a release where every crate demanded the old
+  version.
+
 ## [0.13.7] - 2026-09-17
 
 The sequence view, made easier to read: the grid has a size — 13 pt by

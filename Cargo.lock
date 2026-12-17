@@ -2387,6 +2387,7 @@ dependencies = [
  "pl-primer",
  "pl-sanger",
  "pl-scan",
+ "pl-seqstat",
  "pl-thermo",
  "pl-update",
 ]
@@ -2394,9 +2395,6 @@ dependencies = [
 [[package]]
 name = "pl-abif"
 version = "0.13.7"
-dependencies = [
- "pl-core",
-]
 
 [[package]]
 name = "pl-clone"
@@ -2497,6 +2495,7 @@ dependencies = [
  "pl-primer",
  "pl-sanger",
  "pl-scan",
+ "pl-seqstat",
  "pl-thermo",
  "pl-update",
  "rfd",
@@ -2519,6 +2518,8 @@ dependencies = [
  "pl-enzymes",
  "pl-features",
  "pl-fileio",
+ "pl-sanger",
+ "pl-seqstat",
  "pl-thermo",
 ]
 
@@ -2555,6 +2556,13 @@ dependencies = [
  "pl-core",
  "pl-fileio",
  "pl-index",
+]
+
+[[package]]
+name = "pl-seqstat"
+version = "0.13.7"
+dependencies = [
+ "pl-core",
 ]
 
 [[package]]

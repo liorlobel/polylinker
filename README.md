@@ -7,9 +7,9 @@ licensed database that cites every source. Publishes its own correctness. Never
 sends a sequence anywhere.
 
 > **Status: pre-release.** The desktop app, the `pl` command line, the browser
-> build, Python bindings and an MCP server all work today, across 21 workspace
-> crates and 178,657 lines of Rust, 100,153 of it dependency-free (144 `.rs`
-> files under `crates/` and `bins/`), with 2,083 `#[test]` functions and a
+> build, Python bindings and an MCP server all work today, across 22 workspace
+> crates and 186,119 lines of Rust, 107,268 of it dependency-free (154 `.rs`
+> files under `crates/` and `bins/`), with 2,238 `#[test]` functions and a
 > 77-step gate (`Step` invocations in `tools/ci.ps1`) that cross-checks the
 > answers against Biopython, pydna, SciPy and the SEGUID reference
 > implementation. Counted 2026-08-10, and recounted on every test run since:
@@ -355,6 +355,89 @@ crates/pl-core ─ pl-enzymes ─ pl-fileio ─┬─ bins/pl        native CLI 
 
 Correctness lives in one place. The CLI, the browser tool and any future GUI are
 distribution, not logic.
+
+### What the sequence itself tells you
+
+`pl seqstat` answers four questions about a construct that need no database and
+no network:
+
+```bash
+pl seqstat plasmid.gb                    # bases, GC, GC3, and GC skew with --window
+pl seqstat --protein --seq MKVLATGIVSRW  # mass, pI, A280, GRAVY, instability
+pl seqstat plasmid.gb --codon --table 1  # codon counts, per-thousand, RSCU
+pl seqstat plasmid.gb --repeats          # what will be hard to synthesise or keep
+pl seqstat plasmid.gb --cpg              # CpG content, and islands if they mean anything
+pl seqstat plasmid.gb --terminators      # where transcription may stop
+```
+
+The protein numbers are the ones a cloner needs *after* deciding a reading is
+real: what the band runs at, and how to turn an A280 into a concentration. The
+repeat scan reports the three shapes with a mechanism behind them — homopolymer
+runs that a polymerase slips on, direct repeats that RecA deletes the middle of,
+and inverted repeats that fold into a hairpin and stall synthesis.
+
+**Every number carries what it was computed from**, which is not decoration.
+Three of the four numbers this field gets wrong are wrong the same way, through
+a denominator that quietly excluded something: `(G+C)/length` counts `N`s in the
+denominator and not the numerator, so masking a region *lowers* the reported GC
+of a sequence nobody edited. So a GC fraction here carries the bases it is over,
+a mass carries how many residues it could not weigh, and the instability index
+refuses rather than reading a residue the 1990 survey never measured as zero.
+
+**CAI is deliberately not here.** It is defined against a reference set of highly
+expressed genes from one organism and the answer changes with the reference;
+shipping one would mean redistributing a codon usage database or inventing a
+reference and not saying which. What is here is the half that needs no
+reference — how this sequence spends its synonymous choices.
+
+Agreement is checked against Biopython over 185 generated sequences, including
+the ones that break naive code: empty chains, poly-aspartate whose pI is outside
+the interval bisection can reach, chains holding `X`, and masked sequences where
+the naive GC is wrong in a way that looks right.
+
+### What changed between two sequences
+
+`pl diff` compares two molecules and says what the difference *does*:
+
+```bash
+pl diff reference.gb clone.gb            # merged differences, with their effect on each CDS
+pl diff reference.gb clone.gb --json     # the same, machine-readable
+pl sanger clone.ab1 --ref reference.gb   # the same answer for a chromatogram
+```
+
+```
+reference.gb → clone.gb
+  3180 bp → 3179 bp   forward strand   99.97% identity
+  1 difference, 1 coding region(s) altered
+
+     1000  A → –   deletion, 1 bp
+             in AmpR: frameshift at residue 101 of 287 (-1 bp)
+```
+
+Two things make this harder than a text diff, and both are failures that look
+like confident answers.
+
+**A circular molecule has no first base.** Two files of the same plasmid saved
+by different programs routinely start at different points, and comparing them
+directly reports that every base changed. `pl diff` rotates the query onto the
+reference's origin and says so — *identical — the same sequence written from a
+different origin* — which is the whole answer much of the time.
+
+**A base position is not an answer.** `1432 C>T` does not say whether the clone
+is usable; whether the protein survives does. Each difference is reported
+against the coding regions the reference annotates, honouring `/codon_start`
+and each feature's own `/transl_table`, and accounting for the strand a gene
+sits on — so a change on a minus-strand gene is complemented before it is read
+as a codon. Runs are merged first, because one thirty-base deletion is one
+thing that happened and not thirty.
+
+The consequence is computed by applying the change, re-extracting the coding
+sequence and re-translating it, rather than by codon arithmetic: that is what
+makes a substitution spanning a codon boundary, an indel at a splice junction
+and a minus-strand gene all come out right without three separate cases. It is
+the same function behind `pl diff`, `pl sanger`, the GUI's Reads panel and the
+MCP server's `compare_molecules`, so no two of them can reach different
+conclusions about one pair of files.
 
 ## Try it
 

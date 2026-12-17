@@ -8947,6 +8947,88 @@ impl App {
                 ui.ctx().copy_text(s);
             }
         }
+
+        // WHAT THE SELECTED CDS WEIGHS, beside the button that copies it.
+        //
+        // The three numbers a cloner needs the moment they have a reading:
+        // where the band will run, where it sits on an IEF strip, and what an
+        // A280 means for it. All three were computable from the residues this
+        // panel already produces and none of them was anywhere in the program.
+        //
+        // Drawn only when a protein is actually there, and from the FEATURE's
+        // reading -- its own `/transl_table`, `/codon_start` and strand -- for
+        // the same reason the button above uses it rather than the selection's.
+        // ALWAYS ONE LINE, selected or not.
+        //
+        // Drawing this only when a protein was there made the row height of
+        // the panel depend on the selection, so clicking a feature shifted the
+        // whole list 22 pt down and the rows moved out from under the cursor.
+        // `the_features_list_stops_scrolling_and_lets_the_user_scroll_back`
+        // caught it by comparing the list's resting position before a click
+        // and after scrolling back, which is exactly the symptom a user feels.
+        //
+        // Reserving the line costs nothing and buys discoverability: the empty
+        // state is where a user finds out these numbers exist at all.
+        let mut summary: Option<String> = None;
+        if protein_here {
+            if let Some(path) = self.selected.and_then(|i| self.feature_protein_path(i)) {
+                if let Some(prot) = self.protein_of(&path) {
+                    if !prot.residues.is_empty() {
+                        let st = pl_seqstat::protein::ProteinStats::of(prot.residues.as_bytes());
+                        let mut bits = vec![format!("{} aa", fmt_int(st.length as u64))];
+                        // Kilodaltons, because that is the unit a gel is read
+                        // in; the lower-bound case says so rather than
+                        // rounding an incomplete sum into a confident number.
+                        if st.average.daltons > 0.0 {
+                            bits.push(if st.average.complete() {
+                                format!("{:.1} kDa", st.average.daltons / 1000.0)
+                            } else {
+                                format!("at least {:.1} kDa", st.average.daltons / 1000.0)
+                            });
+                        }
+                        if let Some(pi) = st.pi {
+                            bits.push(if pi.at_bound {
+                                format!("pI beyond {:.1}", pi.ph)
+                            } else {
+                                format!("pI {:.2}", pi.ph)
+                            });
+                        }
+                        // A280 or the reason there is none. A protein with no
+                        // W, Y or cystine cannot be quantified this way, and
+                        // saying so is more useful than omitting the figure --
+                        // the absence is the thing the user needs to know
+                        // before reaching for a spectrophotometer.
+                        match st.extinction.a280(&st.average, false) {
+                            Some(a) => bits.push(format!("A280 {a:.2} at 1 g/L")),
+                            None => bits.push("no A280 (no W, Y or cystine)".into()),
+                        }
+                        // INTERNAL stops, not every stop. A CDS ending in a
+                        // stop is a CDS written correctly, and counting that
+                        // one would put "1 internal stop" under every properly
+                        // annotated feature in the program.
+                        if st.internal_stops() > 0 {
+                            bits.push(format!("{} internal stop(s)", st.internal_stops()));
+                        }
+                        summary = Some(bits.join("  ·  "));
+                    }
+                }
+            }
+        }
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(
+                summary
+                    .clone()
+                    .unwrap_or_else(|| "select a CDS to see what its protein weighs".to_string()),
+            )
+            .color(pal(ui).muted)
+            .size(11.0),
+        )
+        .on_hover_text(
+            "Average mass, isoelectric point and the absorbance of a 1 g/L solution at \
+             280 nm, from this feature's own reading. `pl seqstat --protein` reports these \
+             and more, including GRAVY and the instability index.",
+        );
         let needle = self.filter.to_lowercase();
         // Bound once, so the count beside the box and the rows below cannot
         // disagree — and through `filter_matches`, so neither can the row loop
@@ -9698,6 +9780,32 @@ impl App {
             r.report_for(ref_len.unwrap_or(0))
         };
 
+        // WHAT THE DIFFERENCES DO, which is the question the bases are a proxy
+        // for. Owned before anything paints, like every other render input in
+        // this panel: it reads the document AND the report, and the borrow
+        // checker will not hold both across `ui` closures.
+        //
+        // Runs are merged first -- a thirty-base deletion is one event, not
+        // thirty -- and a run is dropped on exactly the grounds the base rows
+        // grey one out, so the two cannot disagree about what is worth acting
+        // on. `pl_sanger::consequence::effects` is the same function `pl diff`,
+        // `pl sanger` and the MCP server call, and `Consequence::describe` the
+        // same sentence, so no surface can phrase this differently from another.
+        let consequences: Vec<(String, bool)> = match (report, self.document()) {
+            (Some(rep), Some(d)) => {
+                let mol = d.molecule();
+                // The feature's own `/transl_table` wins inside
+                // `consequence_lines`; this is only the fallback for features
+                // that name none, read off the molecule as the aa track reads
+                // it.
+                let fallback = aa::modal_table(mol)
+                    .or_else(|| pl_core::translate::table(self.layout.code))
+                    .unwrap_or(pl_core::translate::TABLE11);
+                reads::consequence_lines(mol, rep, fallback)
+            }
+            _ => Vec::new(),
+        };
+
         // THE VERDICT LINE, which always carries coverage. Never a bare
         // identity percentage, and the panel renders NO single-glyph verdict
         // for the construct as a whole: 100% identity over 200 aligned columns
@@ -9846,6 +9954,34 @@ impl App {
             ui.label(RichText::new(note).size(11.0).color(pal(ui).muted));
         }
         ui.separator();
+
+        // THE CONSEQUENCES, above the bases that evidence them. A reader
+        // deciding whether to keep a clone wants the protein, and a position
+        // is only the route to it.
+        //
+        // An unaltered protein is REPORTED as unaltered, the way the other
+        // three surfaces report it. Silence here would be read as "nothing was
+        // checked" just as readily as "nothing broke", and those are different
+        // answers. The one silence left is a read whose every difference is
+        // below Q20: the verdict line above has already dismissed them, and
+        // saying anything about proteins would imply they had been read.
+        if !consequences.is_empty() {
+            for (line, damaging) in &consequences {
+                ui.label(
+                    RichText::new(line)
+                        .size(11.5)
+                        // The WORD carries the severity -- `frameshift`,
+                        // `premature stop` -- and the colour is a second
+                        // channel, never the only one.
+                        .color(if *damaging {
+                            pal(ui).warn
+                        } else {
+                            pal(ui).muted
+                        }),
+                );
+            }
+            ui.add_space(4.0);
+        }
 
         // THE DIFFERENCES. A claim about the CONSTRUCT, so the rows name
         // reference coordinates; evidenced by the TRACE, so double-clicking one
@@ -14239,9 +14375,38 @@ impl App {
                     // The source did not record it, so neither do we.
                     None => row("strands", "not recorded".into()),
                 }
-                match m.gc_percent() {
+                // ONE `composition()` FOR THE THREE ROWS THAT NEED IT.
+                //
+                // `gc_percent()` computes a whole composition of its own, and
+                // the `ambiguous` row below computed a second -- two O(n) passes
+                // per frame over a sequence that can be 4.64 Mb. The GC row also
+                // needs the denominator from this one, so sharing it is both
+                // cheaper and the only way to print the two consistently.
+                let comp = m.composition();
+                let known = comp.a + comp.c + comp.g + comp.t;
+                match comp.gc_percent() {
+                    // THE DENOMINATOR, whenever it is not the whole molecule.
+                    //
+                    // This read `50.4%` and nothing else. That number is G+C
+                    // over the bases whose identity is KNOWN -- which is the
+                    // right denominator, and is what `Composition::gc_percent`
+                    // has always used -- but a reader seeing it beside a
+                    // `length` row of 3,180 bp reasonably assumes it is over
+                    // 3,180. On a masked or draft sequence it is not, and the
+                    // difference runs one way: masking lowers nothing here,
+                    // while the naive reading of the same figure would say the
+                    // sequence had become AT-rich. Saying what it is over costs
+                    // a clause and removes the guess.
+                    Some(gc) if known < m.span() => row(
+                        "GC",
+                        format!(
+                            "{gc:.1}%  over {} of {} bases",
+                            fmt_int(known),
+                            fmt_int(m.span())
+                        ),
+                    ),
                     Some(gc) => row("GC", format!("{gc:.1}%")),
-                    None => row("GC", "n/a".into()),
+                    None => row("GC", "no base of known identity".into()),
                 }
                 let lower = m.seq.iter().filter(|b| b.is_ascii_lowercase()).count();
                 if lower > 0 {
@@ -14250,9 +14415,8 @@ impl App {
                         format!("{} bases (masked or low-confidence)", fmt_int(lower as u64)),
                     );
                 }
-                let amb = m.composition().other;
-                if amb > 0 {
-                    row("ambiguous", format!("{} outside ACGT", fmt_int(amb)));
+                if comp.other > 0 {
+                    row("ambiguous", format!("{} outside ACGT", fmt_int(comp.other)));
                 }
                 row("features", fmt_int(m.features.len() as u64));
                 if !m.primers.is_empty() {

@@ -36,6 +36,7 @@
 //! crate does not make it.
 
 pub mod align;
+pub mod consequence;
 
 pub use align::{AlignError, Alignment, Op, Scoring};
 

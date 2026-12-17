@@ -27,6 +27,7 @@ USAGE:
     pl info    <file>...                 summarise each file
     pl convert <file>... [options]       convert to GenBank or FASTA
     pl digest  <file> [--enzyme NAME]    restriction sites
+               [--unique] [--absent-from F]  what cuts this once and not that
     pl blocks  <file.dna>                anatomy of a SnapGene container
     pl checksum <file>...                SEGUID v2 checksums
     pl export  <file>... [options]       plasmid map as SVG, PDF, EPS or PNG
@@ -39,7 +40,12 @@ USAGE:
     pl trace   <file.ab1>... [--svg F]   read or draw a Sanger chromatogram
     pl orfs    <file> [--table N]        open reading frames, six frames
     pl sanger  <read>... --ref <file>    did the clone work?
+    pl diff    <reference> <query>        what changed between two molecules
     pl annotate <file>...                find known features in a plasmid
+    pl seqstat <file>... [--protein]     composition, and what the CDSs weigh
+               [--codon] [--repeats]     codon usage; repeats and homopolymers
+               [--initiation]            what context each CDS starts in
+               [--cpg] [--terminators]   CpG islands; where transcription may stop
     pl gel     <file> --cut A --cut B    will the digest be readable?
     pl methods [topic]                   what to write in your methods section
     pl licences                          who the annotation data and fonts belong to
@@ -279,8 +285,9 @@ UPDATE OPTIONS:
 GLOBAL:
     --json                       machine-readable output. Taken by info, digest,
                                  find-motif, find, library, tm, goldengate,
-                                 sanger, orfs, primers, design and trace; every
-                                 other verb refuses it as an unknown option
+                                 sanger, diff, orfs, primers, design, trace
+                                 and seqstat; every other verb refuses it as an
+                                 unknown option
 
 Formats are detected from content, never from the file extension.
 ";
@@ -334,7 +341,9 @@ fn main() -> ExitCode {
         "design" => cmd_design(rest),
         "orfs" => cmd_orfs(rest),
         "sanger" => cmd_sanger(rest),
+        "diff" => cmd_diff(rest),
         "annotate" => cmd_annotate(rest),
+        "seqstat" => cmd_seqstat(rest),
         "gel" => cmd_gel(rest),
         "methods" => cmd_methods(rest),
         "licences" | "licenses" => cmd_licences(rest),
@@ -1329,7 +1338,11 @@ fn cmd_convert(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_digest(args: &[String]) -> Result<(), String> {
-    let a = parse_args(args, &["enzyme"], &["unique", "non-cutters", "json"])?;
+    let a = parse_args(
+        args,
+        &["enzyme", "absent-from"],
+        &["unique", "non-cutters", "json"],
+    )?;
     a.require_files()?;
     let path = &a.files[0];
     let data = read(path)?;
@@ -1382,6 +1395,56 @@ fn cmd_digest(args: &[String]) -> Result<(), String> {
         results.retain(|d| d.is_non_cutter());
     }
 
+    // THE QUESTION A CLONER ACTUALLY ASKS.
+    //
+    // `--unique` answers "what cuts this once", which is half of it. The other
+    // half is "and leaves my insert alone", and that is a statement about a
+    // SECOND molecule -- so no amount of filtering one digest can produce it,
+    // which is why this tree could report unique cutters and still not answer
+    // the question the Enzymes tab exists to serve.
+    //
+    // `pl digest vector.gb --unique --absent-from insert.gb` is the whole of
+    // it: cuts the backbone exactly once, never touches what is going into it.
+    let mut absent_note = String::new();
+    if let Some(other) = a.get("absent-from") {
+        let other_path = std::path::PathBuf::from(other);
+        let other_data = read(&other_path)?;
+        let (other_mol, _, other_report) =
+            load_with_report(&other_data).map_err(|e| format!("{}: {e}", other_path.display()))?;
+        note_first_record_only(
+            &other_path.display().to_string(),
+            &other_report,
+            "checked for sites",
+        );
+        if other_mol.seq.is_empty() {
+            return Err(format!(
+                "{}: no bases, so nothing can be shown to be absent from it",
+                other_path.display()
+            ));
+        }
+        // An enzyme is kept only when the other molecule has NO site for it.
+        // Computed from a full digest of that molecule rather than from a
+        // motif search, so the topology of the insert is honoured: a site that
+        // only exists across the origin of a circular insert is a site.
+        let in_other = pl_enzymes::digest_all(&other_mol);
+        results.retain(|d| {
+            in_other
+                .iter()
+                .find(|o| o.enzyme.name == d.enzyme.name)
+                .map(|o| o.positions.is_empty())
+                // An enzyme missing from the other digest entirely cannot be
+                // shown to be absent, so it is dropped rather than assumed.
+                // The two digests come from the same table, so this is
+                // unreachable today and is not a licence to change that.
+                .unwrap_or(false)
+        });
+        absent_note = format!(
+            " · absent from {} ({} bp)",
+            title_of(&other_path),
+            other_mol.len()
+        );
+    }
+
     if a.has("json") {
         // Positions are 1-based indices of the base 3' of the nick, matching
         // Biopython's Restriction module so comparison is a plain equality.
@@ -1415,7 +1478,7 @@ fn cmd_digest(args: &[String]) -> Result<(), String> {
     }
 
     println!(
-        "{} -- {} bp {}\n",
+        "{} -- {} bp {}{absent_note}\n",
         title_of(path),
         mol.len(),
         mol.topology.as_str()
@@ -4569,7 +4632,7 @@ fn confidence_note(c: pl_sanger::Confidence, dropped: bool) -> &'static str {
 fn cmd_sanger(args: &[String]) -> Result<(), String> {
     let a = parse_args(
         args,
-        &["ref", "ref-seq", "read", "min-quality"],
+        &["ref", "ref-seq", "read", "min-quality", "table"],
         &["circular", "all", "json"],
     )?;
 
@@ -4580,11 +4643,16 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
             .map_err(|_| format!("--min-quality {v:?}: expected 0 to 93"))?;
     }
 
-    let (reference, circular, ref_label) = match a.get("ref-seq") {
+    // The reference MOLECULE is kept, not just its bases: its CDS annotations
+    // are what turn `1432 C>T` into an answer about a protein. `--ref-seq`
+    // carries no annotations, so that path reports bases only -- a real
+    // difference in what can be said, not a degraded version of it.
+    let (reference, circular, ref_label, ref_mol) = match a.get("ref-seq") {
         Some(s) => (
             s.as_bytes().to_vec(),
             a.has("circular"),
             "<--ref-seq>".into(),
+            None,
         ),
         None => {
             let path = a.get("ref").ok_or("give --ref <file> or --ref-seq")?;
@@ -4601,9 +4669,17 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
                 mol.seq.clone(),
                 mol.topology.is_circular(),
                 path.display().to_string(),
+                Some(mol),
             )
         }
     };
+
+    let table: u8 = match a.get("table") {
+        Some(v) => v.parse().map_err(|e| format!("--table: {e}"))?,
+        None => 11,
+    };
+    let fallback = pl_core::translate::table(table)
+        .ok_or_else(|| format!("--table {table}: not an NCBI genetic code"))?;
 
     // Reads: either sequences on the command line or chromatograms on disk.
     let mut reads: Vec<SangerRead> = Vec::new();
@@ -4670,6 +4746,28 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
                                 None => "null".into(),
                             }
                         );
+                    }
+                    print!("], \"coding\": [");
+                    if let Some(mol) = &ref_mol {
+                        let changes =
+                            pl_sanger::consequence::merge(&r.discrepancies, reference.len() as u64);
+                        for (k, v) in pl_sanger::consequence::effects(mol, &changes, fallback)
+                            .iter()
+                            .enumerate()
+                        {
+                            print!(
+                                "{}{{\"cds\": {}, \"effect\": {}, \"damaging\": {}, \"residue\": {}, \"bases\": {}}}",
+                                if k == 0 { "" } else { ", " },
+                                json_str(&v.cds),
+                                json_str(v.effect.as_str()),
+                                v.effect.is_damaging(),
+                                match v.first_changed {
+                                    Some(x) => x.to_string(),
+                                    None => "null".into(),
+                                },
+                                v.bases
+                            );
+                        }
                     }
                     println!("]}}{comma}");
                 }
@@ -4747,6 +4845,23 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
                 confidence_note(d.confidence, rd.quality_dropped)
             );
         }
+
+        // What those bases do to the proteins, which is the question they are
+        // a proxy for. Runs are merged first, because a thirty-base deletion
+        // is one event; a run is then dropped on the same grounds the base
+        // list drops one, so the two cannot disagree about what is worth
+        // acting on.
+        if let Some(mol) = &ref_mol {
+            let changes: Vec<pl_sanger::consequence::Change> =
+                pl_sanger::consequence::merge(&r.discrepancies, reference.len() as u64)
+                    .into_iter()
+                    .filter(|c| a.has("all") || c.confidence != pl_sanger::Confidence::Low)
+                    .collect();
+            for v in pl_sanger::consequence::effects(mol, &changes, fallback) {
+                println!("  → {}: {}", v.cds, v.describe());
+            }
+        }
+
         let low = r.count(pl_sanger::Confidence::Low);
         if r.clean() {
             println!("  no difference worth acting on");
@@ -4770,6 +4885,293 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
              {}",
             if unplaced == 1 { "it" } else { "them" }
         );
+    }
+    Ok(())
+}
+
+/// `kind`, `reference → query` and the size, for one merged change.
+fn diff_line(c: &pl_sanger::consequence::Change) -> String {
+    let show = |b: &[u8]| -> String {
+        if b.is_empty() {
+            "–".into()
+        } else if b.len() <= 12 {
+            // Upper case for display only. The bases are carried through from
+            // the file, and GenBank writes its sequence in lower case, so an
+            // untouched run reads as `acc` where every other sequence this
+            // tool prints is upper case.
+            String::from_utf8_lossy(&b.to_ascii_uppercase()).into_owned()
+        } else {
+            format!(
+                "{}…{} ({} bp)",
+                String::from_utf8_lossy(&b[..5].to_ascii_uppercase()),
+                String::from_utf8_lossy(&b[b.len() - 3..].to_ascii_uppercase()),
+                b.len()
+            )
+        }
+    };
+    let kind = match c.kind {
+        pl_sanger::Op::Mismatch if c.reference.len() == 1 => "substitution".to_string(),
+        pl_sanger::Op::Mismatch => format!("{} substitutions", c.reference.len()),
+        pl_sanger::Op::Deletion => format!("deletion, {} bp", c.reference.len()),
+        pl_sanger::Op::Insertion => format!("insertion, {} bp", c.query.len()),
+        pl_sanger::Op::Match => "match".to_string(),
+    };
+    format!(
+        "{:>9}  {} → {}   {kind}",
+        c.at,
+        show(&c.reference),
+        show(&c.query)
+    )
+}
+
+fn cmd_diff(args: &[String]) -> Result<(), String> {
+    let a = parse_args(args, &["table", "max"], &["circular", "linear", "json"])?;
+    if a.files.len() != 2 {
+        return Err("give two files: pl diff <reference> <query>".into());
+    }
+    let table: u8 = match a.get("table") {
+        Some(v) => v.parse().map_err(|e| format!("--table: {e}"))?,
+        None => 11,
+    };
+    let fallback = pl_core::translate::table(table)
+        .ok_or_else(|| format!("--table {table}: not an NCBI genetic code"))?;
+    let max: usize = match a.get("max") {
+        Some(v) => v.parse().map_err(|e| format!("--max: {e}"))?,
+        None => 50,
+    };
+
+    let load = |path: &std::path::Path, what: &str| -> Result<pl_core::Molecule, String> {
+        let data = read(path)?;
+        let (mol, _, report) =
+            load_with_report(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+        note_first_record_only(&path.display().to_string(), &report, what);
+        Ok(mol)
+    };
+    let refm = load(&a.files[0], "used as the reference")?;
+    let qm = load(&a.files[1], "used as the query")?;
+    let ref_label = a.files[0].display().to_string();
+    let q_label = a.files[1].display().to_string();
+
+    // Topology comes from the reference file, because whether a molecule is
+    // circular is a fact about the molecule. The overrides are for a file that
+    // records it wrongly, and `--linear` is offered beside `--circular` so that
+    // "treat this as a line" is sayable at all: a circular reference is the
+    // default for most of this corpus.
+    let circular = if a.has("linear") {
+        false
+    } else if a.has("circular") {
+        true
+    } else {
+        refm.topology.is_circular()
+    };
+
+    if refm.seq.is_empty() || qm.seq.is_empty() {
+        return Err("one of these molecules has no sequence".into());
+    }
+
+    let p = pl_sanger::Params::default();
+    let n = refm.seq.len() as u64;
+    let report = pl_sanger::compare_reporting(&qm.seq, &[], &refm.seq, circular, &p);
+
+    let report = match report {
+        Ok(r) => r,
+        Err(e) => {
+            // Not an error: "these are not the same molecule" is an answer, and
+            // it is a different answer from "this pair is too large to align",
+            // which `Unplaced` keeps apart.
+            if a.has("json") {
+                println!(
+                    "{{\n  \"reference\": {},\n  \"query\": {},\n  \"placed\": false,\n  \"why\": {}\n}}",
+                    json_str(&ref_label),
+                    json_str(&q_label),
+                    json_str(&e.to_string())
+                );
+            } else {
+                println!("{ref_label} → {q_label}");
+                println!("  {e}");
+            }
+            return Ok(());
+        }
+    };
+
+    let changes = pl_sanger::consequence::merge(&report.discrepancies, n);
+    let annotated = refm
+        .features
+        .iter()
+        .any(|f| pl_sanger::consequence::cds_of(f, n).is_some());
+
+    // Per change, which coding regions it lands in and what it does to each.
+    let per_change: Vec<Vec<pl_sanger::consequence::Consequence>> = changes
+        .iter()
+        .map(|c| pl_sanger::consequence::effects(&refm, std::slice::from_ref(c), fallback))
+        .collect();
+
+    // And per coding region, what all of its changes do together, which is not
+    // the sum of the above: two compensating indels are each a frameshift and
+    // together are not.
+    let combined = pl_sanger::consequence::effects(&refm, &changes, fallback);
+
+    // Where the query's own base 1 sits on the reference. Only stated for a
+    // forward placement: on a reversed one the query's first base is at the
+    // other end of the span and this number would name the wrong base.
+    let starts_at = (!report.reversed).then_some(report.covered.0);
+
+    if a.has("json") {
+        println!("{{");
+        println!("  \"reference\": {},", json_str(&ref_label));
+        println!("  \"query\": {},", json_str(&q_label));
+        println!("  \"reference_len\": {},", refm.seq.len());
+        println!("  \"query_len\": {},", qm.seq.len());
+        println!("  \"circular\": {circular},");
+        println!("  \"placed\": true,");
+        println!("  \"reversed\": {},", report.reversed);
+        println!("  \"wrapped\": {},", report.wrapped);
+        println!("  \"identity\": {:.6},", report.identity);
+        match starts_at {
+            Some(v) => println!("  \"query_starts_at\": {v},"),
+            None => println!("  \"query_starts_at\": null,"),
+        }
+        println!("  \"differences\": [");
+        for (i, c) in changes.iter().enumerate() {
+            let comma = if i + 1 == changes.len() { "" } else { "," };
+            print!(
+                "    {{\"at\": {}, \"kind\": {}, \"ref\": {}, \"query\": {}, \"bases\": {}, \"consequences\": [",
+                c.at,
+                json_str(match c.kind {
+                    pl_sanger::Op::Mismatch => "substitution",
+                    pl_sanger::Op::Deletion => "deletion",
+                    pl_sanger::Op::Insertion => "insertion",
+                    pl_sanger::Op::Match => "match",
+                }),
+                json_str(&String::from_utf8_lossy(&c.reference)),
+                json_str(&String::from_utf8_lossy(&c.query)),
+                c.length_change()
+            );
+            for (k, v) in per_change[i].iter().enumerate() {
+                print!(
+                    "{}{{\"cds\": {}, \"effect\": {}, \"residue\": {}, \"protein_len\": {}}}",
+                    if k == 0 { "" } else { ", " },
+                    json_str(&v.cds),
+                    json_str(v.effect.as_str()),
+                    match v.first_changed {
+                        Some(r) => r.to_string(),
+                        None => "null".into(),
+                    },
+                    v.before.len()
+                );
+            }
+            println!("]}}{comma}");
+        }
+        println!("  ],");
+        println!("  \"coding\": [");
+        for (i, v) in combined.iter().enumerate() {
+            let comma = if i + 1 == combined.len() { "" } else { "," };
+            println!(
+                "    {{\"cds\": {}, \"effect\": {}, \"damaging\": {}, \"residue\": {}, \"bases\": {}, \"before\": {}, \"after\": {}}}{comma}",
+                json_str(&v.cds),
+                json_str(v.effect.as_str()),
+                v.effect.is_damaging(),
+                match v.first_changed {
+                    Some(r) => r.to_string(),
+                    None => "null".into(),
+                },
+                v.bases,
+                json_str(&String::from_utf8_lossy(&v.before)),
+                json_str(&String::from_utf8_lossy(&v.after)),
+            );
+        }
+        println!("  ]");
+        println!("}}");
+        return Ok(());
+    }
+
+    println!("{ref_label} → {q_label}");
+    println!(
+        "  {} bp → {} bp   {} strand   {:.2}% identity",
+        refm.seq.len(),
+        qm.seq.len(),
+        if report.reversed {
+            "reverse"
+        } else {
+            "forward"
+        },
+        report.identity * 100.0
+    );
+    if let Some(s) = starts_at {
+        if s != 1 {
+            println!("  the query's first base is reference base {s}");
+        }
+    }
+    if report.wrapped {
+        println!("  the alignment crosses the origin");
+    }
+
+    if changes.is_empty() {
+        if refm.seq.len() == qm.seq.len() && starts_at.is_some_and(|s| s != 1) {
+            // The commonest false alarm in this comparison, named as the
+            // non-event it is: a circular molecule has no first base, and two
+            // files of one plasmid routinely disagree about where to start.
+            println!("  identical — the same sequence written from a different origin");
+        } else {
+            println!("  identical");
+        }
+        return Ok(());
+    }
+
+    let damaging = combined.iter().filter(|v| v.effect.is_damaging()).count();
+    println!(
+        "  {} difference{}{}",
+        changes.len(),
+        if changes.len() == 1 { "" } else { "s" },
+        if !annotated {
+            String::new()
+        } else if damaging == 0 {
+            ", no coding region altered".into()
+        } else {
+            format!(", {damaging} coding region(s) altered")
+        }
+    );
+    println!();
+
+    for (i, c) in changes.iter().enumerate() {
+        if i == max {
+            println!("  … {} more — see --max", changes.len() - max);
+            break;
+        }
+        println!("{}", diff_line(c));
+        for v in &per_change[i] {
+            println!("             in {}: {}", v.cds, v.describe());
+        }
+    }
+
+    if !annotated {
+        println!();
+        println!(
+            "  no CDS is annotated in {ref_label}, so nothing is said here about proteins; \
+             annotate it first (pl annotate) to get that"
+        );
+        return Ok(());
+    }
+
+    // The combined reading, printed only where it adds something the
+    // per-difference lines did not already say.
+    let worth_repeating: Vec<&pl_sanger::consequence::Consequence> = combined
+        .iter()
+        .filter(|v| {
+            let mine = changes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| per_change[*i].iter().any(|w| w.cds == v.cds))
+                .count();
+            mine > 1
+        })
+        .collect();
+    if !worth_repeating.is_empty() {
+        println!();
+        println!("  with every difference applied together:");
+        for v in worth_repeating {
+            println!("    {}: {}", v.cds, v.describe());
+        }
     }
     Ok(())
 }
@@ -6020,6 +6422,897 @@ fn cmd_bench_adapter(args: &[String]) -> Result<(), String> {
 ///
 /// Hand-rolled to keep the binary dependency-free. It only has to survive the
 /// cross-check harness's own output, which is generated rather than typed.
+/// `pl seqstat` -- what a sequence is made of, and what its CDSs weigh.
+///
+/// # Why the protein half is here and not under `orfs`
+///
+/// `pl orfs` answers "where could a protein start"; this answers "what is the
+/// protein". They are different questions with different failure modes, and the
+/// numbers here -- mass, pI, extinction -- are the ones a cloner needs *after*
+/// deciding the reading is real, which is why they do not belong in the same
+/// table as a six-frame scan.
+///
+/// # Every number is printed with what it was computed from
+///
+/// Not a style choice. `pl-seqstat`'s own header lists the three numbers this
+/// field gets wrong by hiding a denominator, and a printer that drops the
+/// denominator reintroduces every one of them. So: a GC fraction prints the
+/// bases it is over, a mass that skipped a residue prints how many, and a
+/// `gravy` averaged over a subset prints the size of the subset.
+fn cmd_seqstat(args: &[String]) -> Result<(), String> {
+    let a = parse_args(
+        args,
+        &["seq", "window", "step", "table", "min-repeat", "min-run"],
+        &[
+            "protein",
+            "codon",
+            "repeats",
+            "initiation",
+            "cpg",
+            "terminators",
+            "json",
+            "stdin-json",
+            "circular",
+        ],
+    )?;
+
+    let table: u8 = match a.get("table") {
+        Some(v) => v.parse().map_err(|e| format!("--table: {e}"))?,
+        None => 1,
+    };
+    let code = pl_core::translate::table(table)
+        .ok_or_else(|| format!("--table {table}: not an NCBI genetic code"))?;
+    let min_repeat: usize = match a.get("min-repeat") {
+        Some(v) => v.parse().map_err(|e| format!("--min-repeat: {e}"))?,
+        // 20 bp is where RecA-dependent deletion between direct repeats starts
+        // being reported in E. coli; shorter than that and every plasmid is a
+        // page of findings.
+        None => 20,
+    };
+    let min_run: usize = match a.get("min-run") {
+        Some(v) => v.parse().map_err(|e| format!("--min-run: {e}"))?,
+        None => 8,
+    };
+
+    let window: usize = match a.get("window") {
+        Some(v) => v.parse().map_err(|e| format!("--window: {e}"))?,
+        None => 0,
+    };
+    let step: usize = match a.get("step") {
+        Some(v) => v.parse().map_err(|e| format!("--step: {e}"))?,
+        // A step nobody chose follows the window, which is the non-overlapping
+        // walk; defaulting it to 1 would make `--window 500` on a 5 Mb genome
+        // print five million rows.
+        None => window.max(1),
+    };
+
+    // One process, many sequences: the differential in
+    // `reference/python/tests/xcheck_seqstat.py` feeds thousands through here,
+    // and a process per sequence would make that test too slow to keep.
+    if a.has("stdin-json") {
+        let mut input = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
+            .map_err(|e| e.to_string())?;
+        for (label, seq) in parse_label_seq_json(&input)? {
+            if a.has("protein") {
+                println!("{}", protein_json(&label, seq.as_bytes()));
+            } else {
+                println!("{}", composition_json(&label, seq.as_bytes()));
+            }
+        }
+        return Ok(());
+    }
+
+    // A sequence given straight on the command line.
+    if let Some(seq) = a.get("seq") {
+        let seq = seq.to_string();
+        if a.has("cpg") {
+            print_cpg("--seq", seq.as_bytes(), a.has("circular"));
+            return Ok(());
+        }
+        if a.has("terminators") {
+            print_terminators("--seq", seq.as_bytes());
+            return Ok(());
+        }
+        if a.has("codon") {
+            print_codon("--seq", seq.as_bytes(), code);
+            return Ok(());
+        }
+        if a.has("repeats") {
+            print_repeats("--seq", seq.as_bytes(), min_repeat, min_run);
+            return Ok(());
+        }
+        if a.has("protein") {
+            if a.has("json") {
+                println!("{}", protein_json("--seq", seq.as_bytes()));
+            } else {
+                print_protein("--seq", seq.as_bytes());
+            }
+        } else if a.has("json") {
+            println!("{}", composition_json("--seq", seq.as_bytes()));
+        } else {
+            print_composition("--seq", seq.as_bytes(), window, step, a.has("circular"));
+        }
+        return Ok(());
+    }
+
+    if a.files.is_empty() {
+        return Err("give a file, or --seq <SEQUENCE>".into());
+    }
+
+    for path in &a.files {
+        let data = read(path)?;
+        let (mol, _fmt, _report) =
+            load_with_report(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+        let name = path.display().to_string();
+        let seq = &mol.seq[..];
+        let circular = a.has("circular") || mol.topology == pl_core::Topology::Circular;
+
+        if a.has("cpg") {
+            print_cpg(&name, seq, circular);
+        } else if a.has("terminators") {
+            print_terminators(&name, seq);
+        } else if a.has("initiation") {
+            print_initiation(&name, &mol);
+        } else if a.has("codon") {
+            print_codon_of_molecule(&name, &mol, code);
+        } else if a.has("repeats") {
+            print_repeats(&name, seq, min_repeat, min_run);
+        } else if a.has("json") {
+            println!("{}", composition_json(&name, seq));
+        } else {
+            print_composition(&name, seq, window, step, circular);
+        }
+    }
+    Ok(())
+}
+
+/// The context every annotated CDS starts in, for a person.
+///
+/// Forward-strand CDSs only, and said rather than silently skipped. The
+/// upstream of a reverse-strand feature is downstream in the stored sequence,
+/// so reading `start - 3` there would report the context of the wrong end --
+/// a bug that produces plausible bases and is invisible without the sequence
+/// in front of you. Doing it properly means reverse-complementing the region
+/// first, which belongs with the code that already knows how, not here.
+fn print_initiation(label: &str, mol: &pl_core::Molecule) {
+    use pl_seqstat::initiation::{kozak, shine_dalgarno, KozakStrength};
+    println!("{label}");
+    let seq = &mol.seq[..];
+    let mut seen = 0usize;
+    let mut skipped = 0usize;
+    for f in &mol.features {
+        if !f.kind.eq_ignore_ascii_case("CDS") {
+            continue;
+        }
+        if f.strand.is_reverse() {
+            skipped += 1;
+            continue;
+        }
+        // `start()` is 1-based in this tree; the modules take a 0-based offset.
+        let start = f.start().saturating_sub(1) as usize;
+        seen += 1;
+        println!();
+        println!(
+            "  {} at {}",
+            if f.name.is_empty() {
+                "(unnamed CDS)"
+            } else {
+                &f.name
+            },
+            f.start()
+        );
+        match kozak(seq, start) {
+            Some(k) => {
+                println!(
+                    "    {:>14}  {}",
+                    "context -6..+4",
+                    String::from_utf8_lossy(&k.context)
+                );
+                let show = |b: Option<u8>| match b {
+                    Some(v) => (v as char).to_string(),
+                    None => "not in this record".to_string(),
+                };
+                println!("    {:>14}  {}", "-3", show(k.minus_three));
+                println!("    {:>14}  {}", "+4", show(k.plus_four));
+                match k.strength {
+                    Some(KozakStrength::Strong) => {
+                        println!("    {:>14}  strong -- purine at -3 and G at +4", "Kozak")
+                    }
+                    Some(KozakStrength::Adequate) => {
+                        println!("    {:>14}  adequate -- one of the two", "Kozak")
+                    }
+                    Some(KozakStrength::Weak) => {
+                        println!("    {:>14}  weak -- neither", "Kozak")
+                    }
+                    // Unknown, not weak: the 5' UTR is simply not in the file.
+                    None => println!(
+                        "    {:>14}  unknown -- the bases before it are not in this record",
+                        "Kozak"
+                    ),
+                }
+            }
+            None => println!("    start is past the end of the sequence"),
+        }
+        match shine_dalgarno(seq, start, 20) {
+            Some(r) => println!(
+                "    {:>14}  {}/6 to AGGAGG at {}, {} bp before the start{}",
+                "Shine-Dalgarno",
+                r.matches,
+                r.at + 1,
+                r.spacing,
+                if (5..=9).contains(&r.spacing) {
+                    ""
+                } else {
+                    "  (outside the 5-9 bp that works in E. coli)"
+                }
+            ),
+            None => println!(
+                "    {:>14}  no upstream sequence in this record to search",
+                "Shine-Dalgarno"
+            ),
+        }
+    }
+    if seen == 0 && skipped == 0 {
+        println!("  no CDS feature to read a context for");
+    }
+    if skipped > 0 {
+        println!();
+        println!(
+            "  {skipped} reverse-strand CDS(s) not examined -- their upstream is on the other strand"
+        );
+    }
+    println!();
+}
+
+/// Codon usage over a file's CDS features, not over its bases.
+///
+/// # Why this is not `print_codon(&mol.seq)`
+///
+/// It was, and the number was meaningless. Reading a whole plasmid from base 1
+/// in frame 0 treats promoters, an origin and every intergenic base as codons,
+/// and reports a codon table and a GC3 for a frame that encodes nothing. A
+/// plasmid is not a coding sequence; its CDSs are.
+///
+/// So the bases come from the annotated CDS features, reverse-complemented
+/// where the feature is on the other strand -- a reverse-strand CDS read
+/// forwards gives 64 wrong codons that all look like codons. A molecule with
+/// no CDS annotation gets told so, rather than given the frame-0 answer.
+fn print_codon_of_molecule(label: &str, mol: &pl_core::Molecule, code: pl_core::translate::Code) {
+    let circular = mol.topology.is_circular();
+    // One entry per CDS, each counted in its own frame -- see
+    // `CodonUsage::of_parts` for why joining them would be wrong.
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut used = 0usize;
+    let mut unusable = 0usize;
+    for f in &mol.features {
+        if !f.kind.eq_ignore_ascii_case("CDS") {
+            continue;
+        }
+        let Some((start, end)) = f.extent(mol.span(), circular) else {
+            unusable += 1;
+            continue;
+        };
+        let Some(sub) = mol.subseq(start, end) else {
+            unusable += 1;
+            continue;
+        };
+        used += 1;
+        parts.push(if f.strand.is_reverse() {
+            pl_core::reverse_complement(&sub)
+        } else {
+            sub
+        });
+    }
+
+    if used == 0 {
+        println!("{label}");
+        println!(
+            "  no CDS feature, so there is no frame to count codons in.{}",
+            if unusable > 0 {
+                format!(" {unusable} CDS(s) had coordinates this could not read.")
+            } else {
+                String::new()
+            }
+        );
+        println!("  (`--seq <SEQUENCE> --codon` counts a sequence you supply in frame.)");
+        println!();
+        return;
+    }
+
+    println!("{label}");
+    let total_bp: usize = parts.iter().map(|p| p.len()).sum();
+    println!(
+        "  over {used} CDS feature(s), {total_bp} bp{}",
+        if unusable > 0 {
+            format!(" ({unusable} skipped: coordinates this could not read)")
+        } else {
+            String::new()
+        }
+    );
+    // GC3 the same way: per CDS, then summed, so a ragged annotation cannot
+    // shift the third positions of the CDS that follows it.
+    let mut third_gc = 0u64;
+    let mut third_n = 0u64;
+    for part in &parts {
+        if let Some(g3) = pl_seqstat::compose::gc3(part, true) {
+            third_gc += (g3.fraction * g3.over as f64).round() as u64;
+            third_n += g3.over;
+        }
+    }
+    if third_n > 0 {
+        println!(
+            "  GC3 {:.2}% over {third_n} third position(s)",
+            100.0 * third_gc as f64 / third_n as f64
+        );
+    }
+    print_codon_counted(
+        "",
+        pl_seqstat::codon::CodonUsage::of_parts(&parts, code),
+        code,
+    );
+}
+
+/// CpG content and islands, for a person.
+fn print_cpg(label: &str, seq: &[u8], circular: bool) {
+    use pl_seqstat::cpg::{islands, Cpg, Criteria};
+    let c = Cpg::of(seq, circular);
+    println!("{label}");
+    println!("  {:>14}  {}", "CpG sites", c.cpg);
+    println!(
+        "  {:>14}  C {}, G {}, over {} base(s)",
+        "composition", c.c, c.g, c.over
+    );
+    match c.obs_exp {
+        // The ratio and its denominator together: `0.21` means nothing
+        // without knowing it is CpG x N / (C x G).
+        Some(r) => println!(
+            "  {:>14}  {r:.3}   (CpG x N / (C x G); below ~0.6 is depleted)",
+            "obs/exp"
+        ),
+        None => println!(
+            "  {:>14}  not defined -- no C or no G, so the expectation is zero",
+            "obs/exp"
+        ),
+    }
+
+    // THE CAVEAT THAT DECIDES WHETHER THE ISLAND CALL MEANS ANYTHING.
+    //
+    // The criteria below exist for vertebrate genomic DNA, which is
+    // CpG-depleted to about a fifth of expectation. Unbiased sequence sits at
+    // 1.0 -- measured, 0.989/1.031/1.009 for 20 kb of random DNA at 40/50/60%
+    // GC -- so on a synthetic construct, which is most of what this program
+    // opens, anything at or above 50% GC clears both thresholds for no reason
+    // at all. Printing islands without saying this invites reading a property
+    // of the thresholds as a property of the plasmid.
+    if c.looks_depleted() == Some(false) {
+        println!();
+        println!("  This sequence is NOT CpG-depleted, so the island criteria below say");
+        println!("  little about it. They were written for genomic DNA, where CpG has");
+        println!("  eroded to about 0.2; unbiased sequence sits at 1.0 and clears them");
+        println!("  anywhere the GC is high enough.");
+    }
+
+    let crit = Criteria::default();
+    let found = islands(seq, &crit, 10, circular);
+    println!();
+    if found.is_empty() {
+        println!(
+            "  no CpG island (Gardiner-Garden & Frommer: >= {} bp, GC > {:.0}%, obs/exp > {})",
+            crit.min_len,
+            crit.min_gc * 100.0,
+            crit.min_obs_exp
+        );
+    } else {
+        println!(
+            "  {} CpG island(s), Gardiner-Garden & Frommer (>= {} bp, GC > {:.0}%, obs/exp > {}):",
+            found.len(),
+            crit.min_len,
+            crit.min_gc * 100.0,
+            crit.min_obs_exp
+        );
+        for i in found.iter().take(20) {
+            println!(
+                "    {:>9}..{:<9} {:>5} bp  GC {:5.1}%  obs/exp {:.2}  {} CpG",
+                i.start + 1,
+                i.end,
+                i.len(),
+                i.gc.percent(),
+                i.cpg.obs_exp.unwrap_or(0.0),
+                i.cpg.cpg
+            );
+        }
+        if found.len() > 20 {
+            println!("    ... and {} more", found.len() - 20);
+        }
+        // Said once, because a reader who compares these edges with a caller
+        // that trims flanks will otherwise think one of the two is broken.
+        println!(
+            "  (edges are window-resolution: an island is reported to about {} bp)",
+            crit.min_len
+        );
+    }
+    println!();
+}
+
+/// Candidate rho-independent terminators, for a person.
+fn print_terminators(label: &str, seq: &[u8]) {
+    use pl_seqstat::terminator::{find, Criteria, TAIL_WINDOW};
+    let c = Criteria::default();
+    let found = find(seq, &c);
+    println!("{label}");
+    if found.is_empty() {
+        println!(
+            "  no candidate on this strand (stem {}-{} bp, loop {}-{}, >= {} T in the {} after it)",
+            c.min_stem, c.max_stem, c.min_loop, c.max_loop, c.min_tail_t, TAIL_WINDOW
+        );
+        println!("  a terminator for a gene on the other strand is on the other strand.");
+        println!();
+        return;
+    }
+    println!("  {} candidate(s), strongest first:", found.len());
+    println!(
+        "  {:>9}  {:>5}  {:>5}  {:>3}  {:>6}  {:>6}",
+        "at", "stem", "loop", "mm", "stem GC", "tail T"
+    );
+    for t in found.iter().take(20) {
+        println!(
+            "  {:>9}  {:>5}  {:>5}  {:>3}  {:>5.0}%  {:>4}/{}",
+            t.start + 1,
+            t.stem,
+            t.loop_len,
+            t.stem_mismatch,
+            t.stem_gc_fraction() * 100.0,
+            t.tail_t,
+            TAIL_WINDOW
+        );
+    }
+    if found.len() > 20 {
+        println!("  ... and {} more", found.len() - 20);
+    }
+    // The one thing a reader must not take from this table.
+    println!();
+    println!("  These are shapes, not strengths: nothing here predicts how much");
+    println!("  transcription actually stops. Only this strand was searched.");
+    println!();
+}
+
+/// The codon-usage table, for a person.
+fn print_codon(label: &str, seq: &[u8], code: pl_core::translate::Code) {
+    print_codon_counted(label, pl_seqstat::codon::CodonUsage::of(seq, code), code)
+}
+
+/// The same table, from a usage that has already been counted.
+fn print_codon_counted(
+    label: &str,
+    u: pl_seqstat::codon::CodonUsage,
+    code: pl_core::translate::Code,
+) {
+    if !label.is_empty() {
+        println!("{label}");
+    }
+    println!("  table {} -- {}", code.id, code.name());
+    println!("  {} codon(s) counted", u.counted);
+    if u.untranslatable > 0 {
+        println!(
+            "  {} codon(s) hold an ambiguous base and are in no family",
+            u.untranslatable
+        );
+    }
+    if u.trailing_bases > 0 {
+        println!(
+            "  {} trailing base(s) -- not a multiple of three, so the frame is suspect",
+            u.trailing_bases
+        );
+    }
+    if u.counted == 0 {
+        println!();
+        return;
+    }
+    println!();
+    println!(
+        "  {:<6} {:>3} {:>8} {:>10} {:>7}",
+        "codon", "aa", "count", "per 1000", "RSCU"
+    );
+    for r in u.rows(code) {
+        if r.count == 0 {
+            continue;
+        }
+        let rscu = match r.rscu {
+            Some(v) => format!("{v:7.3}"),
+            None => format!("{:>7}", "n/a"),
+        };
+        println!(
+            "  {:<6} {:>3} {:>8} {:>10.2} {}",
+            String::from_utf8_lossy(&r.codon),
+            r.residue as char,
+            r.count,
+            r.per_thousand,
+            rscu
+        );
+    }
+    // The synonymous choices this sequence avoided. Whether that matters is a
+    // property of the host, which this tree deliberately does not model.
+    let least = u.least_used(code, 2);
+    let avoided: Vec<_> = least
+        .iter()
+        .filter(|r| r.rscu.unwrap_or(1.0) < 0.5)
+        .take(8)
+        .collect();
+    if !avoided.is_empty() {
+        println!();
+        println!("  least used, relative to even usage within each family:");
+        for r in avoided {
+            println!(
+                "    {:<6} {} RSCU {:.3}  ({} synonym(s))",
+                String::from_utf8_lossy(&r.codon),
+                r.residue as char,
+                r.rscu.unwrap_or(0.0),
+                r.family
+            );
+        }
+        println!("  (what a host makes of them is not modelled here -- no reference set ships)");
+    }
+    println!();
+}
+
+/// Repeats and homopolymers, for a person.
+fn print_repeats(label: &str, seq: &[u8], min_repeat: usize, min_run: usize) {
+    use pl_seqstat::repeats::{self, Kind};
+    println!("{label}");
+
+    let runs = repeats::homopolymer_runs(seq, min_run as u64);
+    if runs.is_empty() {
+        println!("  no homopolymer run of {min_run} bp or more");
+    } else {
+        println!("  homopolymer runs of {min_run} bp or more:");
+        for r in runs.iter().take(20) {
+            println!(
+                "    {:>9}..{:<9} {} x{}",
+                r.start + 1,
+                r.start + r.length,
+                r.base as char,
+                r.length
+            );
+        }
+        if runs.len() > 20 {
+            println!("    ... and {} more", runs.len() - 20);
+        }
+    }
+
+    // A budget, because a repetitive sequence has quadratically many seed
+    // pairs and an unbounded search on one would not return.
+    let found = repeats::repeats(seq, min_repeat, 2_000_000);
+    let n_direct = found
+        .repeats
+        .iter()
+        .filter(|r| r.kind == Kind::Direct)
+        .count();
+    let n_inv = found.repeats.len() - n_direct;
+    println!();
+    println!(
+        "  {n_direct} direct and {n_inv} inverted repeat(s) of {min_repeat} bp or more{}",
+        if found.capped {
+            " (search hit its budget; there may be more)"
+        } else {
+            ""
+        }
+    );
+    for r in found.repeats.iter().take(20) {
+        let what = match r.kind {
+            Kind::Direct => "direct  ",
+            Kind::Inverted => "inverted",
+        };
+        let gap = match r.gap() {
+            Some(g) => format!("{g} bp apart"),
+            None => "overlapping".to_string(),
+        };
+        println!(
+            "    {what} {:>9} and {:>9}  {} bp  {gap}",
+            r.first + 1,
+            r.second + 1,
+            r.length
+        );
+    }
+    if found.repeats.len() > 20 {
+        println!("    ... and {} more", found.repeats.len() - 20);
+    }
+    println!();
+}
+
+/// The composition block, as one JSON object.
+fn composition_json(label: &str, seq: &[u8]) -> String {
+    let c = pl_seqstat::compose::Composition::of(seq);
+    let gc = c.gc();
+    let mut out = format!(
+        "{{{}: {}, {}: {}, {}: {}, {}: {}, {}: {}",
+        json_str("label"),
+        json_str(label),
+        json_str("length"),
+        c.length,
+        json_str("unambiguous"),
+        c.unambiguous,
+        json_str("ambiguous"),
+        c.ambiguous,
+        json_str("other"),
+        c.other,
+    );
+    for b in *b"ACGTUN" {
+        out.push_str(&format!(
+            ", {}: {}",
+            json_str(&(b as char).to_string()),
+            c.count(b)
+        ));
+    }
+    match gc {
+        // The fraction never travels without the count it is over: a consumer
+        // that reads `gc` alone and divides by `length` reinvents the defect.
+        Some(g) => out.push_str(&format!(
+            ", {}: {:.12}, {}: {}, {}: {}",
+            json_str("gc"),
+            g.fraction,
+            json_str("gc_over"),
+            g.over,
+            json_str("gc_excluded"),
+            g.excluded
+        )),
+        None => out.push_str(&format!(", {}: null", json_str("gc"))),
+    }
+    out.push('}');
+    out
+}
+
+/// The protein block, as one JSON object.
+fn protein_json(label: &str, residues: &[u8]) -> String {
+    let p = pl_seqstat::protein::ProteinStats::of(residues);
+    let num = |v: f64| format!("{v:.12}");
+    let mut out = format!(
+        "{{{}: {}, {}: {}, {}: {}, {}: {}",
+        json_str("label"),
+        json_str(label),
+        json_str("length"),
+        p.length,
+        json_str("stops"),
+        p.stops,
+        json_str("unknown"),
+        p.unknown,
+    );
+    out.push_str(&format!(
+        ", {}: {}, {}: {}",
+        json_str("average_mass"),
+        num(p.average.daltons),
+        json_str("unweighed"),
+        p.average.unweighed
+    ));
+    out.push_str(&format!(
+        ", {}: {}",
+        json_str("monoisotopic_mass"),
+        num(p.monoisotopic.daltons)
+    ));
+    out.push_str(&format!(
+        ", {}: {}, {}: {}",
+        json_str("extinction_reduced"),
+        num(p.extinction.reduced),
+        json_str("extinction_cystine"),
+        num(p.extinction.cystine)
+    ));
+    match &p.gravy {
+        Some(g) => out.push_str(&format!(
+            ", {}: {}, {}: {}",
+            json_str("gravy"),
+            num(g.value),
+            json_str("gravy_over"),
+            g.n
+        )),
+        None => out.push_str(&format!(", {}: null", json_str("gravy"))),
+    }
+    match p.aliphatic_index {
+        Some(v) => out.push_str(&format!(", {}: {}", json_str("aliphatic_index"), num(v))),
+        None => out.push_str(&format!(", {}: null", json_str("aliphatic_index"))),
+    }
+    match p.instability {
+        Some(v) => out.push_str(&format!(", {}: {}", json_str("instability"), num(v))),
+        None => out.push_str(&format!(", {}: null", json_str("instability"))),
+    }
+    match p.pi {
+        Some(pi) => out.push_str(&format!(
+            ", {}: {}, {}: {}",
+            json_str("pi"),
+            num(pi.ph),
+            json_str("pi_at_bound"),
+            pi.at_bound
+        )),
+        None => out.push_str(&format!(", {}: null", json_str("pi"))),
+    }
+    out.push('}');
+    out
+}
+
+/// The composition block, for a person.
+fn print_composition(label: &str, seq: &[u8], window: usize, step: usize, circular: bool) {
+    use pl_seqstat::compose;
+    let c = compose::Composition::of(seq);
+    println!("{label}");
+    println!("  {:>12}  {} bp", "length", c.length);
+    for b in *b"ACGT" {
+        let n = c.count(b);
+        let pct = if c.length > 0 {
+            100.0 * n as f64 / c.length as f64
+        } else {
+            0.0
+        };
+        println!("  {:>12}  {n:>9}  {pct:5.1}%", (b as char).to_string());
+    }
+    if c.ambiguous > 0 {
+        println!("  {:>12}  {:>9}", "ambiguous", c.ambiguous);
+    }
+    if c.other > 0 {
+        println!("  {:>12}  {:>9}", "not a base", c.other);
+    }
+    match c.gc() {
+        Some(g) => {
+            // The count it is over, always. On a masked sequence the two
+            // numbers differ and the difference is the whole point.
+            println!(
+                "  {:>12}  {:8.2}%  over {} base(s){}",
+                "GC",
+                g.percent(),
+                g.over,
+                if g.excluded > 0 {
+                    format!(", {} of unknown identity excluded", g.excluded)
+                } else {
+                    String::new()
+                }
+            );
+        }
+        None => println!("  {:>12}  no base of known identity", "GC"),
+    }
+    // NO GC3 HERE, and the absence is the point.
+    //
+    // Third-position GC is the composition signal that synonymous choice can
+    // move, so it only means anything over bases that are read as codons. This
+    // printed it for any sequence, computed from base 1 in frame 0 -- on a
+    // 3,180 bp plasmid that is 1,060 "third positions" spread across promoters,
+    // an origin and two CDSs in different frames, and the 50.47% it reported
+    // was arithmetic over nothing. `--codon` reads the CDS features and reports
+    // GC3 beside the codon table, where it has a frame behind it.
+
+    if window > 0 {
+        let w = compose::skew(seq, window, step, circular);
+        if w.is_empty() {
+            println!(
+                "  skew: a {window} bp window does not fit in {} bp",
+                c.length
+            );
+        } else {
+            println!();
+            println!(
+                "  GC skew, {window} bp windows every {step} bp{}:",
+                if circular {
+                    ", wrapping the origin"
+                } else {
+                    ""
+                }
+            );
+            println!("  {:>10}  {:>8}  {:>10}", "start", "skew", "cumulative");
+            for row in &w {
+                match row.skew {
+                    Some(s) => {
+                        println!("  {:>10}  {s:8.3}  {:10.3}", row.start + 1, row.cumulative)
+                    }
+                    None => println!(
+                        "  {:>10}  {:>8}  {:10.3}",
+                        row.start + 1,
+                        "n/a",
+                        row.cumulative
+                    ),
+                }
+            }
+        }
+    }
+    println!();
+}
+
+/// The protein block, for a person.
+fn print_protein(label: &str, residues: &[u8]) {
+    let p = pl_seqstat::protein::ProteinStats::of(residues);
+    println!("{label}");
+    println!("  {:>20}  {} residue(s)", "length", p.length);
+    if p.internal_stops() > 0 {
+        // Said first and plainly: if there is a stop INSIDE the reading, every
+        // number under it describes a protein that is not made. A trailing
+        // stop is the opposite -- it is the reading being complete -- so the
+        // two are never added together.
+        println!(
+            "  {:>20}  {} -- the reading is interrupted",
+            "internal stop(s)",
+            p.internal_stops()
+        );
+    }
+    if p.trailing_stop {
+        println!("  {:>20}  yes", "ends in a stop");
+    }
+    if p.unknown > 0 {
+        println!(
+            "  {:>20}  {} residue(s) of unknown identity",
+            "unknown", p.unknown
+        );
+    }
+    let mass = |m: &pl_seqstat::protein::Mass, what: &str| {
+        if m.daltons <= 0.0 {
+            return;
+        }
+        if m.complete() {
+            println!("  {:>20}  {:.2} Da", what, m.daltons);
+        } else {
+            println!(
+                "  {:>20}  at least {:.2} Da ({} residue(s) have no measured mass)",
+                what, m.daltons, m.unweighed
+            );
+        }
+    };
+    mass(&p.average, "average mass");
+    mass(&p.monoisotopic, "monoisotopic mass");
+
+    if let Some(pi) = p.pi {
+        if pi.at_bound {
+            println!(
+                "  {:>20}  beyond {:.2} -- outside the pH {:.2}..{:.2} searched",
+                "isoelectric point",
+                pi.ph,
+                pl_seqstat::protein::PI_MIN,
+                pl_seqstat::protein::PI_MAX
+            );
+        } else {
+            println!("  {:>20}  {:.2}", "isoelectric point", pi.ph);
+        }
+    }
+
+    let e = &p.extinction;
+    if e.reduced > 0.0 || e.cys >= 2 {
+        println!(
+            "  {:>20}  {:.0} /M/cm reduced, {:.0} with cystines  (W {}, Y {}, C {})",
+            "extinction 280 nm", e.reduced, e.cystine, e.trp, e.tyr, e.cys
+        );
+        if let Some(a) = e.a280(&p.average, false) {
+            println!("  {:>20}  {a:.3}  (1 g/L, cysteines reduced)", "A280");
+        }
+    } else {
+        println!(
+            "  {:>20}  none -- no W, Y or cystine, so A280 cannot measure it",
+            "extinction 280 nm"
+        );
+    }
+
+    match &p.gravy {
+        Some(g) if g.n == p.length => println!("  {:>20}  {:.3}", "GRAVY", g.value),
+        Some(g) => println!(
+            "  {:>20}  {:.3}  over {} of {} residue(s)",
+            "GRAVY", g.value, g.n, p.length
+        ),
+        None => {}
+    }
+    if let Some(v) = p.aliphatic_index {
+        println!("  {:>20}  {v:.2}", "aliphatic index");
+    }
+    match p.instability {
+        Some(v) => println!(
+            "  {:>20}  {v:.2}  ({})",
+            "instability index",
+            if v < 40.0 {
+                "predicted stable"
+            } else {
+                "predicted unstable"
+            }
+        ),
+        None => println!(
+            "  {:>20}  not computed -- a residue the 1990 survey did not measure",
+            "instability index"
+        ),
+    }
+    println!();
+}
+
 fn parse_label_seq_json(s: &str) -> Result<Vec<(String, String)>, String> {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
