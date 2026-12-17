@@ -522,6 +522,26 @@ Step 'pl-index and pl-scan tests' {
 Step 'pl-design tests' {
     cargo test -p pl-design --tests
 }
+# The mutagenesis planner's two integration suites, and the step exists because
+# the one above it records this gap happening three times already: `--lib
+# --bins` does not build a `tests/` target, so a crate whose name appears
+# nowhere under `.github/` or `tools/` has its integration tests run by nothing.
+# `every integration suite is run by a gate` caught this one before it shipped,
+# which is the first time that step has earned its keep on a new crate.
+#
+# Both suites are the kind that only an integration test can be. `screen.rs`
+# runs against the real 3,180 bp `prototype/demo-construct.gb` -- a synthetic
+# fixture cannot show that a diagnostic site is unique in a real plasmid, and
+# `markers_are_measured_by_digesting_and_not_predicted` picks its enzyme BY
+# measuring rather than naming a favourite, after an earlier version of it
+# asserted the construct has no EcoRI site, which it does. `overlap.rs` is the
+# one that matters: it annotates one region as a CDS on BOTH strands, and it is
+# the only thing asserting that a silent companion change is checked against
+# every gene in the file and not just its own. Removing that check changed no
+# test until this suite existed.
+Step 'pl-mutate tests' {
+    cargo test -p pl-mutate --tests
+}
 # The compiled-in release public key, and the updater that reads it.
 #
 # No `--tests` filter, unlike the two steps above, and the difference is worth a
@@ -3599,11 +3619,11 @@ Step 'the MSI installs, does what it says, uninstalls, and leaves nothing' {
     # elevation and because it is the scope readers get by default. The
     # per-machine pass is added only when the session happens to be elevated.
     # The step is skipped entirely without wix, since a workstation with no .NET
-    # SDK cannot build an MSI to test and the other 76 steps are still worth
+    # SDK cannot build an MSI to test and the other 77 steps are still worth
     # running there. (It said 62 until 2026-08-10, 71 until 2026-08-13, 72 and then 74
     # until 2026-08-14, each of which was the count before the gate grew past it;
     # the number is this file's step total minus this one step, so it moves every
-    # time a step is added. Step total today: 77.)
+    # time a step is added. Step total today: 78.)
     #
     # THIS INDEX OF STALE COPIES WAS ITSELF STALE, and that is the more useful
     # lesson than any of the numbers in it. As written on 2026-08-14 it named

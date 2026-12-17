@@ -343,19 +343,20 @@ fn plus_strand(cds: &Cds, reference: &[u8]) -> Result<(Vec<u8>, Vec<u64>), NoCon
     Ok((bases, origins))
 }
 
-/// Turn plus-strand bases into the sequence that is translated: flipped for a
-/// minus-strand gene, then trimmed by `/codon_start`.
+/// Which of `len` plus-strand slots are read, and in what order: reversed for
+/// a minus-strand gene, then trimmed by `/codon_start`.
 ///
 /// The order is load-bearing. `/codon_start` counts from the gene's own 5'
 /// end, which for a minus-strand gene is the *highest* plus-strand coordinate,
 /// so trimming before flipping would drop the wrong end — the end nearest the
 /// stop codon — and leave the reading frame exactly as wrong as doing nothing.
-fn orient(bases: &[u8], reverse: bool, codon_start: u8) -> Vec<u8> {
-    let flipped = if reverse {
-        pl_core::reverse_complement(bases)
-    } else {
-        bases.to_vec()
-    };
+///
+/// Separate from [`orient`] because the same order has to be applied to two
+/// different things: the bases, which are also complemented, and the
+/// coordinates they came from, which are not. Deriving the second from a copy
+/// of this rule is how [`codon_positions`] would come to name a codon the
+/// translation never read.
+fn reading_order(len: usize, reverse: bool, codon_start: u8) -> impl Iterator<Item = usize> {
     // NOT `clamp(1, 3)`: that reads a malformed `/codon_start=4` as 3 and
     // shifts the frame by two bases, which is a wrong protein rather than a
     // refused one. An unreadable value falls back to the frame the file would
@@ -365,7 +366,63 @@ fn orient(bases: &[u8], reverse: bool, codon_start: u8) -> Vec<u8> {
         3 => 2,
         _ => 0,
     };
-    flipped.get(skip..).unwrap_or(&[]).to_vec()
+    let fwd = !reverse;
+    (0..len)
+        .map(move |i| if fwd { i } else { len - 1 - i })
+        .skip(skip)
+}
+
+/// Turn plus-strand bases into the sequence that is translated: flipped for a
+/// minus-strand gene, then trimmed by `/codon_start`.
+fn orient(bases: &[u8], reverse: bool, codon_start: u8) -> Vec<u8> {
+    reading_order(bases.len(), reverse, codon_start)
+        .map(|i| {
+            let b = bases[i];
+            if reverse {
+                // One base at a time, so this agrees with
+                // `reverse_complement` over the whole slice by construction —
+                // including on the ambiguity codes, which a hand-written
+                // complement is where it goes wrong.
+                pl_core::reverse_complement(&[b])[0]
+            } else {
+                b
+            }
+        })
+        .collect()
+}
+
+/// The plus-strand positions of each codon the translation reads, in
+/// translation order, 1-based.
+///
+/// This is the inverse of the question [`consequence`] answers. That one takes
+/// a change and reports the residue it lands on; this one takes a residue and
+/// reports the bases that would have to change to alter it — which is what a
+/// mutagenesis plan is built from, and what makes "residue 45" a statement
+/// about three specific bases of a specific molecule rather than an offset
+/// whose strand and `/codon_start` a caller is trusted to have re-derived
+/// correctly.
+///
+/// Trailing bases that do not fill a codon are not reported, for the same
+/// reason [`Code::translate_cds`] does not translate them.
+pub fn codon_positions(cds: &Cds, reference: &[u8]) -> Result<Vec<[u64; 3]>, NoConsequence> {
+    let (_, origins) = plus_strand(cds, reference)?;
+    let read: Vec<u64> = reading_order(origins.len(), cds.reverse, cds.codon_start)
+        .map(|i| origins[i])
+        .collect();
+    if read.len() < 3 {
+        return Err(NoConsequence::TooShort);
+    }
+    // A plain loop rather than `chunks_exact` (which clippy refuses at a
+    // constant size) or `as_chunks` (whose stabilisation this tree's MSRV
+    // would have to be checked against, and the floor is a decision about
+    // whose machine can still build Polylinker).
+    let mut out = Vec::with_capacity(read.len() / 3);
+    let mut i = 0;
+    while i + 3 <= read.len() {
+        out.push([read[i], read[i + 1], read[i + 2]]);
+        i += 3;
+    }
+    Ok(out)
 }
 
 /// The protein-coding bases of `cds`, 5'→3' as translated.
@@ -591,6 +648,46 @@ pub fn cds_of(f: &pl_core::Feature, span: u64) -> Option<Cds> {
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(1),
     })
+}
+
+/// What every annotated CDS of `mol` encodes, one entry each, 5'→3' as
+/// translated, with a count of the CDS features whose coordinates could not be
+/// read.
+///
+/// # Why this is not three loops
+///
+/// Codon usage, GC3 and anything else summed over a plasmid's coding sequence
+/// needs exactly this list, and it was being rebuilt at each call site from
+/// `Feature::extent` + `Molecule::subseq` + `reverse_complement`. That
+/// open-coded form gets the strand right and `/codon_start` wrong, which is a
+/// third of the codons of a truncated marker counted one base out of frame — a
+/// plausible table rather than an obviously broken one, and so the kind of
+/// wrongness that survives review. Going through [`coding_sequence`] means the
+/// frame is read from the file by the same code that reads it for
+/// [`consequence`], and a CDS too short to hold a codon drops out instead of
+/// contributing a fragment.
+///
+/// Each CDS stays its own entry. Concatenating them first would let one ragged
+/// annotation shift the frame of every CDS after it, which is the failure that
+/// produces a plausible table of nonsense.
+pub fn coding_parts(mol: &pl_core::Molecule) -> (Vec<Vec<u8>>, usize) {
+    let span = mol.span();
+    let mut parts = Vec::new();
+    let mut unreadable = 0usize;
+    for f in &mol.features {
+        if !f.kind.eq_ignore_ascii_case("CDS") {
+            continue;
+        }
+        match cds_of(f, span).map(|c| coding_sequence(&c, &mol.seq)) {
+            Some(Ok(bases)) => parts.push(bases),
+            // Both arms are a CDS this could not read: `None` is coordinates
+            // outside the molecule, `Err` is a region too short or out of
+            // range. Counted rather than skipped, because a table over four of
+            // five CDSs and a table over five look identical.
+            Some(Err(_)) | None => unreadable += 1,
+        }
+    }
+    (parts, unreadable)
 }
 
 /// The genetic code a feature is read with: its own `/transl_table` when it
@@ -953,6 +1050,104 @@ mod tests {
 
         let codon = of(&[del(20, b"TTT")]).unwrap();
         assert_eq!(codon.describe(), "in-frame indel at residue 4 of 9 (-3 bp)");
+    }
+
+    // --- codon_positions: residue -> the bases that spell it ----------
+
+    #[test]
+    fn the_positions_of_a_codon_are_the_bases_the_translation_read() {
+        // The test that makes the other four worth keeping. Reading the
+        // reference at the reported positions — complementing on the minus
+        // strand, which is what `reverse` means — must reproduce
+        // `coding_sequence` exactly. Any disagreement between the order
+        // positions are reported in and the order bases are read in shows up
+        // here, on both strands, without this test having to know what that
+        // order is.
+        for (cds, plasmid) in [(fwd(), plasmid()), (rev(), reverse_plasmid())] {
+            let reading = coding_sequence(&cds, &plasmid).unwrap();
+            let spelled: Vec<u8> = codon_positions(&cds, &plasmid)
+                .unwrap()
+                .iter()
+                .flatten()
+                .map(|&p| {
+                    let b = plasmid[(p - 1) as usize];
+                    if cds.reverse {
+                        pl_core::reverse_complement(&[b])[0]
+                    } else {
+                        b
+                    }
+                })
+                .collect();
+            // `reading` keeps a trailing partial codon and `spelled` cannot,
+            // so compare over the codons both describe.
+            assert_eq!(
+                spelled,
+                reading[..spelled.len()],
+                "{} spelled {} but reads {}",
+                cds.name,
+                String::from_utf8_lossy(&spelled),
+                String::from_utf8_lossy(&reading),
+            );
+            assert_eq!(reading.len() - spelled.len(), reading.len() % 3);
+        }
+    }
+
+    #[test]
+    fn a_forward_gene_counts_its_codons_up_the_plus_strand() {
+        let p = codon_positions(&fwd(), &plasmid()).unwrap();
+        assert_eq!(p.len(), 9, "nine codons in a 27 bp CDS");
+        assert_eq!(p[0], [11, 12, 13], "ATG");
+        assert_eq!(p[8], [35, 36, 37], "the stop");
+    }
+
+    #[test]
+    fn a_reverse_gene_counts_its_codons_down_the_plus_strand() {
+        // The case a second copy of the ordering rule gets wrong: residue 1 of
+        // a minus-strand gene is at the region's HIGHEST plus-strand
+        // coordinates, and its three bases descend.
+        let p = codon_positions(&rev(), &reverse_plasmid()).unwrap();
+        assert_eq!(p.len(), 9);
+        assert_eq!(p[0], [37, 36, 35], "the start codon is at the far end");
+        assert_eq!(p[8], [13, 12, 11], "the stop codon is at the near end");
+    }
+
+    #[test]
+    fn codon_start_moves_the_first_codon_and_drops_a_codon() {
+        // `/codon_start=2` skips one base from the gene's own 5' end, so the
+        // first codon starts one later and the 27 bases now hold eight whole
+        // codons and two over.
+        let mut c = fwd();
+        c.codon_start = 2;
+        let p = codon_positions(&c, &plasmid()).unwrap();
+        assert_eq!(p.len(), 8);
+        assert_eq!(p[0], [12, 13, 14]);
+
+        let mut r = rev();
+        r.codon_start = 2;
+        let q = codon_positions(&r, &reverse_plasmid()).unwrap();
+        assert_eq!(q.len(), 8);
+        assert_eq!(q[0], [36, 35, 34], "one in from the far end, not the near");
+    }
+
+    #[test]
+    fn a_gene_spliced_across_the_origin_numbers_its_codons_through_the_join() {
+        // Two spans, the second starting at base 1 — which is how an
+        // origin-crossing CDS arrives from `cds_of`. The codon straddling the
+        // join must name bases from both spans.
+        let c = Cds::new("wrap", vec![(46, 47), (1, 4)], false);
+        let p = codon_positions(&c, &plasmid()).unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0], [46, 47, 1], "the join is inside this codon");
+        assert_eq!(p[1], [2, 3, 4]);
+    }
+
+    #[test]
+    fn a_region_too_short_for_one_codon_is_refused_rather_than_rounded() {
+        let c = Cds::new("stub", vec![(11, 12)], false);
+        assert_eq!(
+            codon_positions(&c, &plasmid()),
+            Err(NoConsequence::TooShort)
+        );
     }
 
     // --- the reverse strand, which is where this kind of code breaks ----

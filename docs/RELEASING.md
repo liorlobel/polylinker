@@ -97,11 +97,12 @@ honesty — see below.
 One tag. Everything else follows from it.
 
 ```sh
-# 1. Bump the version. There are EIGHTEEN copies of it, all in Cargo.toml:
-#    [workspace.package] version, plus a version= pin on each of the seventeen
+# 1. Bump the version. There are NINETEEN copies of it, all in Cargo.toml:
+#    [workspace.package] version, plus a version= pin on each of the eighteen
 #    intra-workspace path dependencies. It is one per crate, so ADDING A CRATE
 #    CHANGES THIS NUMBER -- it read SEVENTEEN and sixteen until pl-seqstat
-#    landed, and the grep below is the only thing that would have caught it.
+#    landed and EIGHTEEN and seventeen until pl-mutate did, and the grep below
+#    is the only thing that would have caught either.
 #    This line used to read "there is
 #    exactly one copy of it", which is what a reader would conclude from the
 #    [workspace.package] key alone -- and following it literally leaves a tree
@@ -117,7 +118,7 @@ sed -i 's/version = "0.13.7"/version = "0.14.0"/g' Cargo.toml
 #    count and left "and 0.7.0 must print 0" as a comment, which is the half that
 #    catches a sed that matched nothing. `grep -c` exits 1 when it prints 0, so
 #    run them as two commands rather than chaining them with &&:
-grep -c 'version = "0.14.0"' Cargo.toml   # must print 18
+grep -c 'version = "0.14.0"' Cargo.toml   # must print 19
 grep -c 'version = "0.13.7"' Cargo.toml   # must print 0
 cargo update --workspace   # rewrites Cargo.lock; do not hand-edit it
 #    Then CITATION.cff (version: and date-released:) and CHANGELOG.md, which
@@ -523,7 +524,7 @@ so it is a table of the two workflows rather than an adjective:
 | | `windows-x64` | `windows-arm64` |
 |---|---|---|
 | Where it lives in `ci.yml` | the `gate` job | the `test` job |
-| On every push and pull request | `cargo fmt`, `cargo clippy`, and the whole of `tools/ci.ps1` — 77 steps, with a ledger and the skip discipline `-ExpectedSkips` enforces | `cargo fmt`, `cargo clippy --locked`, `cargo test --workspace --lib --bins --locked`, `cargo build --workspace --release --locked`, and the integration suites of `pl-fileio`, `pl-features`, `pl-draw`, `pl-design`, `pl-update` and `pl` |
+| On every push and pull request | `cargo fmt`, `cargo clippy`, and the whole of `tools/ci.ps1` — 78 steps, with a ledger and the skip discipline `-ExpectedSkips` enforces | `cargo fmt`, `cargo clippy --locked`, `cargo test --workspace --lib --bins --locked`, `cargo build --workspace --release --locked`, and the integration suites of `pl-fileio`, `pl-features`, `pl-draw`, `pl-design`, `pl-mutate`, `pl-update` and `pl` |
 | `tools/ci.ps1` | yes | **never, on any trigger** |
 | A ledger, and `reconcile` comparing it to the other legs | yes | **no ledger exists for this platform** |
 | The PE icon and version resources, the 8.3 alias case | on every push | **nowhere** |

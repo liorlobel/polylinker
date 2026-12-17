@@ -207,6 +207,10 @@ pub struct Primers {
 
 /// The panel's own state. Outlives a frame; does not outlive its document.
 pub struct Panel {
+    /// Where the window opens the first time, refreshed every frame by the
+    /// driver. On `Panel` and not a ninth parameter of [`show`], which is
+    /// already at the argument limit. See `App::panel_home`.
+    pub home: egui::Pos2,
     pub method: Method,
     pub enzymes: BTreeSet<String>,
     pub blunt: bool,
@@ -319,6 +323,8 @@ impl Panel {
     /// has just looked at a digest is asking about THAT digest.
     pub fn new(picked: &BTreeSet<String>, primers: Primers) -> Self {
         Panel {
+            // Replaced by the driver on the first frame, before `show`.
+            home: egui::pos2(16.0, 16.0),
             method: Method::Restriction,
             enzymes: picked.clone(),
             blunt: false,
@@ -404,6 +410,8 @@ pub fn show(
         .open(&mut open)
         .resizable(true)
         .default_width(560.0)
+        // See `App::panel_home`.
+        .default_pos(p.home)
         .show(ctx, |ui| {
             ui.label(
                 egui::RichText::new(

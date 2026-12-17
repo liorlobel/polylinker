@@ -2384,6 +2384,7 @@ dependencies = [
  "pl-fileio",
  "pl-gel",
  "pl-index",
+ "pl-mutate",
  "pl-primer",
  "pl-sanger",
  "pl-scan",
@@ -2492,6 +2493,7 @@ dependencies = [
  "pl-fileio",
  "pl-gel",
  "pl-index",
+ "pl-mutate",
  "pl-primer",
  "pl-sanger",
  "pl-scan",
@@ -2518,9 +2520,21 @@ dependencies = [
  "pl-enzymes",
  "pl-features",
  "pl-fileio",
+ "pl-mutate",
  "pl-sanger",
  "pl-seqstat",
  "pl-thermo",
+]
+
+[[package]]
+name = "pl-mutate"
+version = "0.14.0"
+dependencies = [
+ "pl-core",
+ "pl-enzymes",
+ "pl-fileio",
+ "pl-sanger",
+ "pl-seqstat",
 ]
 
 [[package]]

@@ -1,0 +1,25 @@
+[package]
+name = "pl-mutate"
+description = "Which DNA change makes the protein change you asked for, and what the molecule says about each one."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pl-core.workspace = true
+# For `consequence`, which is the verification step and not a convenience: a
+# plan is kept only if applying it and re-translating produces the residue that
+# was asked for. Re-deriving that here would be a second answer to a question
+# this tree already answers.
+pl-sanger.workspace = true
+# For codon preference measured from the molecule's own CDSs rather than from a
+# typed-in host table.
+pl-seqstat.workspace = true
+# For the diagnostic site a silent companion change creates, which is screened
+# by the same digest engine `pl digest` reports.
+pl-enzymes.workspace = true
+
+[dev-dependencies]
+pl-fileio.workspace = true

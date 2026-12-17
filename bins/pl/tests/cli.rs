@@ -3119,3 +3119,314 @@ fn sanger_says_what_a_difference_does_to_the_protein() {
         "a clean read must not list an untouched gene: {out}"
     );
 }
+
+// --- /codon_start: the frame the file states, not the frame base 1 implies --
+
+/// The same record as [`genbank_cds`] with a chosen `/codon_start`, which is
+/// how a file says its CDS's 5' end was cut off by a cloning boundary.
+fn genbank_cds_frame(name: &str, seq: &str, codon_start: u8) -> String {
+    format!(
+        "LOCUS       {name:<16}{} bp    DNA     circular SYN 17-DEC-2026
+FEATURES             Location/Qualifiers
+     CDS             121..147
+                     /label=\"testGene\"
+                     /codon_start={codon_start}
+ORIGIN
+        1 {seq}
+//
+",
+        seq.len()
+    )
+}
+
+#[test]
+fn codon_usage_reads_the_frame_the_file_states() {
+    // `/codon_start=2` says the protein's first codon begins at base 2 of the
+    // region. Counting from base 1 instead shifts every codon of that CDS by
+    // one base and still prints 64 rows that look like a codon table, so the
+    // failure is invisible without a case that pins the codons themselves.
+    let dir = scratch("codon-frame");
+    let seq = plasmid_seq();
+    let f = write(&dir, "f.gb", &genbank_cds_frame("f", &seq, 2));
+    let out = stdout(&run(&dir, &["seqstat", f.to_str().unwrap(), "--codon"]));
+
+    // ATGAAAGGG... read one base in is TGA AAG GGT ... with AA left over.
+    assert!(
+        out.contains("8 codon(s) counted"),
+        "27 bases from base 2 is eight whole codons, not nine: {out}"
+    );
+    assert!(
+        out.contains("trailing base"),
+        "and the two bases that do not fill a codon must be said: {out}"
+    );
+    assert!(
+        out.contains("TGA"),
+        "the first codon of the stated frame must appear: {out}"
+    );
+    assert!(
+        !out.contains("ATG"),
+        "and the frame-0 reading's start codon must not, since this frame \
+         never reads one: {out}"
+    );
+
+    // The control: the same record in frame 1 is the nine-codon reading, so
+    // the assertions above are about `/codon_start` and not about the fixture.
+    let g = write(&dir, "g.gb", &genbank_cds_frame("g", &seq, 1));
+    let out = stdout(&run(&dir, &["seqstat", g.to_str().unwrap(), "--codon"]));
+    assert!(
+        out.contains("9 codon(s) counted") && out.contains("ATG"),
+        "frame 1 is the whole region: {out}"
+    );
+}
+
+#[test]
+fn no_initiation_context_is_invented_for_a_truncated_cds() {
+    // A CDS whose 5' end is cut off has no start codon in the record, so it
+    // has no initiation site either. Reading `f.start()`'s context anyway
+    // prints six plausible upstream bases and a Kozak verdict for a site that
+    // does not exist.
+    let dir = scratch("init-frame");
+    let seq = plasmid_seq();
+    let f = write(&dir, "f.gb", &genbank_cds_frame("f", &seq, 3));
+    let out = stdout(&run(
+        &dir,
+        &["seqstat", f.to_str().unwrap(), "--initiation"],
+    ));
+
+    assert!(
+        out.contains("5' end is cut off"),
+        "the reason must be said, not left as silence: {out}"
+    );
+    assert!(
+        !out.contains("Kozak") && !out.contains("Shine-Dalgarno"),
+        "and no verdict may be printed for a site that is not here: {out}"
+    );
+
+    // The control again: in frame 1 the same CDS does get a context.
+    let g = write(&dir, "g.gb", &genbank_cds_frame("g", &seq, 1));
+    let out = stdout(&run(
+        &dir,
+        &["seqstat", g.to_str().unwrap(), "--initiation"],
+    ));
+    assert!(
+        out.contains("Kozak"),
+        "an untruncated CDS still gets its context: {out}"
+    );
+}
+
+// --- pl mutate: the inverse of pl diff -------------------------------------
+
+#[test]
+fn mutate_names_the_codon_change_that_makes_a_residue() {
+    let dir = scratch("mutate-basic");
+    let seq = plasmid_seq();
+    let f = write(&dir, "f.gb", &genbank_cds("f", &seq));
+    // Residue 2 of `MKGFPECD*` is K (AAA); glutamate is one base away.
+    let o = run(
+        &dir,
+        &[
+            "mutate",
+            f.to_str().unwrap(),
+            "--residue",
+            "2",
+            "--to",
+            "E",
+            "--table",
+            "1",
+        ],
+    );
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert!(
+        out.contains("residue 2 of 9, K -> E"),
+        "the request must be echoed with the protein's length: {out}"
+    );
+    assert!(
+        out.contains("AAA -> GAA"),
+        "the cheapest codon must be offered: {out}"
+    );
+    assert!(
+        out.contains("124A>G"),
+        "and the base it changes, in the molecule's own coordinates: {out}"
+    );
+    assert!(out.contains("missense"), "with the measured effect: {out}");
+    // The denominator of the preference, which a reader is entitled to.
+    assert!(out.contains("preference measured over 9 codon(s)"), "{out}");
+    assert!(
+        out.contains("does not edit"),
+        "and it must say that it writes nothing: {out}"
+    );
+}
+
+#[test]
+fn mutate_refuses_a_residue_the_protein_does_not_reach() {
+    let dir = scratch("mutate-range");
+    let seq = plasmid_seq();
+    let f = write(&dir, "f.gb", &genbank_cds("f", &seq));
+    let o = run(
+        &dir,
+        &[
+            "mutate",
+            f.to_str().unwrap(),
+            "--residue",
+            "400",
+            "--to",
+            "A",
+        ],
+    );
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("residue 400") && err.contains("9 residues long"),
+        "the refusal must say how long the protein is: {err}"
+    );
+}
+
+#[test]
+fn mutate_will_not_guess_between_two_ways_of_saying_one_thing() {
+    // `--silent` and `--to` are both "which residue do you want", and taking
+    // both is an instruction with two answers.
+    let dir = scratch("mutate-both");
+    let seq = plasmid_seq();
+    let f = write(&dir, "f.gb", &genbank_cds("f", &seq));
+    let o = run(
+        &dir,
+        &[
+            "mutate",
+            f.to_str().unwrap(),
+            "--residue",
+            "2",
+            "--to",
+            "E",
+            "--silent",
+        ],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("give one"), "{}", stderr(&o));
+}
+
+#[test]
+fn mutate_recodes_without_changing_the_protein_when_asked() {
+    let dir = scratch("mutate-silent");
+    let seq = plasmid_seq();
+    let f = write(&dir, "f.gb", &genbank_cds("f", &seq));
+    // Residue 5 is proline (CCC): three synonymous codons.
+    let o = run(
+        &dir,
+        &[
+            "mutate",
+            f.to_str().unwrap(),
+            "--residue",
+            "5",
+            "--silent",
+            "--table",
+            "1",
+        ],
+    );
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert!(
+        out.contains("without changing the protein"),
+        "a recoding must be described as one: {out}"
+    );
+    assert!(out.contains("synonymous"), "{out}");
+    assert!(
+        !out.contains("missense"),
+        "a recoding that changed the protein would not be one: {out}"
+    );
+}
+
+#[test]
+fn mutate_json_carries_the_edits_a_caller_would_apply() {
+    let dir = scratch("mutate-json");
+    let seq = plasmid_seq();
+    let f = write(&dir, "f.gb", &genbank_cds("f", &seq));
+    let o = run(
+        &dir,
+        &[
+            "mutate",
+            f.to_str().unwrap(),
+            "--residue",
+            "2",
+            "--to",
+            "E",
+            "--table",
+            "1",
+            "--json",
+        ],
+    );
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    for key in [
+        "\"cds\"",
+        "\"residue\": 2",
+        "\"residues\": 9",
+        "\"from\": \"K\"",
+        "\"to\": \"E\"",
+        "\"delivers\": true",
+        "\"edits\"",
+        "\"at\": 124",
+    ] {
+        assert!(out.contains(key), "missing {key}: {out}");
+    }
+    // Balanced, so it is JSON and not a shape that merely contains the keys.
+    assert_eq!(
+        out.matches('{').count(),
+        out.matches('}').count(),
+        "braces: {out}"
+    );
+    assert_eq!(
+        out.matches('[').count(),
+        out.matches(']').count(),
+        "brackets: {out}"
+    );
+}
+
+#[test]
+fn mutate_asks_which_gene_when_a_file_annotates_several() {
+    // `--residue 45` means a different thing in each gene, so choosing one
+    // silently would make the answer depend on which the reader had in mind.
+    let dir = scratch("mutate-ambiguous");
+    let seq = plasmid_seq();
+    let two = format!(
+        "LOCUS       two                      {} bp    DNA     circular SYN 17-DEC-2026
+FEATURES             Location/Qualifiers
+     CDS             121..147
+                     /label=\"alpha\"
+     CDS             121..147
+                     /label=\"beta\"
+ORIGIN
+        1 {seq}
+//
+",
+        seq.len()
+    );
+    let f = write(&dir, "two.gb", &two);
+    let o = run(
+        &dir,
+        &["mutate", f.to_str().unwrap(), "--residue", "2", "--to", "E"],
+    );
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("alpha") && err.contains("beta"),
+        "the refusal must name the choices: {err}"
+    );
+
+    // And naming one resolves it.
+    let o = run(
+        &dir,
+        &[
+            "mutate",
+            f.to_str().unwrap(),
+            "--cds",
+            "beta",
+            "--residue",
+            "2",
+            "--to",
+            "E",
+        ],
+    );
+    assert!(o.status.success(), "{}{}", stdout(&o), stderr(&o));
+    assert!(stdout(&o).contains("beta"), "{}", stdout(&o));
+}

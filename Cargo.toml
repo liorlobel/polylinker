@@ -17,6 +17,7 @@ members = [
     "crates/pl-py",
     "crates/pl-thermo",
     "crates/pl-seqstat",
+    "crates/pl-mutate",
     "crates/pl-fileio",
     "crates/pl-update",
     "crates/pl-wasm",
@@ -74,6 +75,7 @@ pl-gel = { path = "crates/pl-gel", version = "0.14.0" }
 pl-doc = { path = "crates/pl-doc", version = "0.14.0" }
 pl-thermo = { path = "crates/pl-thermo", version = "0.14.0" }
 pl-seqstat = { path = "crates/pl-seqstat", version = "0.14.0" }
+pl-mutate = { path = "crates/pl-mutate", version = "0.14.0" }
 pl-fileio = { path = "crates/pl-fileio", version = "0.14.0" }
 # `pl-update` holds the compiled-in release public key and the updater that
 # reads it -- docs/RELEASING.md's four requirements, met and tested.

@@ -51,6 +51,7 @@ pl-index.workspace = true
 # (`src/primers.rs`), not the engine, which was in the .exe either way.
 pl-primer.workspace = true
 pl-sanger.workspace = true
+pl-mutate.workspace = true
 pl-scan.workspace = true
 pl-thermo.workspace = true
 pl-seqstat.workspace = true

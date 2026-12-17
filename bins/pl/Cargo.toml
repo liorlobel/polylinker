@@ -28,6 +28,7 @@ pl-gel.workspace = true
 pl-index.workspace = true
 pl-primer.workspace = true
 pl-sanger.workspace = true
+pl-mutate.workspace = true
 pl-scan.workspace = true
 pl-thermo.workspace = true
 pl-seqstat.workspace = true
