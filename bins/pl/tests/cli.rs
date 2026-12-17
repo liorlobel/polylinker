@@ -2922,3 +2922,200 @@ fn digest_refuses_to_call_an_enzyme_absent_from_an_empty_molecule() {
         stderr(&out)
     );
 }
+
+// --- pl diff: what changed between two molecules -----------------------
+//
+// The two failures these guard are specific. A circular molecule has no first
+// base, so two files of one plasmid routinely start at different points and a
+// naive comparison calls every base changed. And a base position is not an
+// answer to "did my clone work?" — the answer is whether the protein survives.
+
+/// 120 bp of flank either side of a nine-codon CDS at 121..147.
+///
+/// Fixed, non-repetitive bases, because the aligner places a query by k-mer
+/// seeds and a run of one base would give it nothing to place.
+const FLANK_A: &str =
+    "AGTAGTCAGAAGTTGCATTAGCCCGACAATCAGTATAGTATTTTATCTGGGTGTCACTGAATCAAACAATTGTCCGGGATTTTGGGCTCGAAGCAGAAATGATGGCAGTATTTCTGGGCT";
+const FLANK_B: &str =
+    "GAACCATAGCTCCATTAAACGGCTCTGGCTCTGTATTGTGCCGACAGGGATTCGGACCGTAGCGTCTCGTCACAACCTTAGCGCTTCCTCCGTTCGTCCTAGGCAGTTACCAATGTGGTA";
+/// `M K G F P E C D *` under any NCBI table.
+const CODING: &str = "ATGAAAGGGTTTCCCGAATGCGATTAA";
+
+fn plasmid_seq() -> String {
+    format!("{FLANK_A}{CODING}{FLANK_B}")
+}
+
+/// A circular record carrying one CDS at 121..147, labelled `testGene`.
+fn genbank_cds(name: &str, seq: &str) -> String {
+    format!(
+        "LOCUS       {name:<16}{} bp    DNA     circular SYN 26-JUL-2026
+FEATURES             Location/Qualifiers
+     CDS             121..147
+                     /label=\"testGene\"
+                     /codon_start=\"1\"
+ORIGIN
+        1 {seq}
+//
+",
+        seq.len()
+    )
+}
+
+/// The headline false alarm: a plasmid saved from a different origin is the
+/// same plasmid, and saying otherwise is wrong about every base at once.
+#[test]
+fn diff_reads_a_rotated_circle_as_the_same_molecule() {
+    let dir = scratch("diff-rotated");
+    let seq = plasmid_seq();
+    let turned = format!("{}{}", &seq[100..], &seq[..100]);
+    let a = write(&dir, "a.gb", &genbank_cds("a", &seq));
+    let b = write(&dir, "b.gb", &genbank_cds("b", &turned));
+
+    let o = run(&dir, &["diff", a.to_str().unwrap(), b.to_str().unwrap()]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert!(
+        out.contains("identical"),
+        "a rotated circle must not read as changed: {out}"
+    );
+    assert!(
+        out.contains("different origin"),
+        "and the reason must be stated, since the files really do differ: {out}"
+    );
+    // The same pair read as linear molecules genuinely does differ, which is
+    // what makes the circular answer a decision rather than a coincidence.
+    let o = run(
+        &dir,
+        &["diff", a.to_str().unwrap(), b.to_str().unwrap(), "--linear"],
+    );
+    assert!(
+        !stdout(&o).contains("identical"),
+        "--linear must not rotate: {}",
+        stdout(&o)
+    );
+}
+
+#[test]
+fn diff_names_the_protein_a_deletion_breaks() {
+    let dir = scratch("diff-frameshift");
+    let seq = plasmid_seq();
+    // Drop one base inside the CDS: reference base 124 is the 4th coding base.
+    let mut broken = seq.clone();
+    broken.remove(123);
+    let a = write(&dir, "a.gb", &genbank_cds("a", &seq));
+    let b = write(&dir, "b.gb", &genbank_cds("b", &broken));
+
+    let o = run(&dir, &["diff", a.to_str().unwrap(), b.to_str().unwrap()]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert!(
+        out.contains("testGene") && out.contains("frameshift"),
+        "a one-base deletion in a CDS is a frameshift and the gene must be \
+         named: {out}"
+    );
+    assert!(
+        out.contains("deletion, 1 bp"),
+        "and the base itself is still reported: {out}"
+    );
+}
+
+/// A change beside a gene is not a change to it. Counting an insertion at the
+/// boundary as coding would report a frameshift in an intact gene.
+#[test]
+fn diff_does_not_blame_a_gene_for_a_change_outside_it() {
+    let dir = scratch("diff-outside");
+    let seq = plasmid_seq();
+    let mut inserted = seq.clone();
+    inserted.insert_str(120, "GG");
+    let a = write(&dir, "a.gb", &genbank_cds("a", &seq));
+    let b = write(&dir, "b.gb", &genbank_cds("b", &inserted));
+
+    let o = run(&dir, &["diff", a.to_str().unwrap(), b.to_str().unwrap()]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert!(
+        out.contains("insertion, 2 bp"),
+        "the insertion is still reported: {out}"
+    );
+    assert!(
+        !out.contains("frameshift"),
+        "two bases inserted before the start codon leave the gene intact: {out}"
+    );
+    assert!(
+        out.contains("no coding region altered"),
+        "and that must be said, not merely left unsaid: {out}"
+    );
+}
+
+#[test]
+fn diff_reports_an_unrelated_molecule_as_unplaced_rather_than_as_changed() {
+    let dir = scratch("diff-unrelated");
+    let a = write(&dir, "a.gb", &genbank_cds("a", &plasmid_seq()));
+    let b = write(&dir, "b.gb", &genbank("b", &"ACGTTGCA".repeat(20), true));
+    let o = run(&dir, &["diff", a.to_str().unwrap(), b.to_str().unwrap()]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert!(
+        !out.contains("identical"),
+        "two unrelated molecules are not identical: {out}"
+    );
+}
+
+#[test]
+fn diff_refuses_anything_but_two_files() {
+    let dir = scratch("diff-arity");
+    let a = write(&dir, "a.gb", &genbank_cds("a", &plasmid_seq()));
+    for args in [
+        vec!["diff"],
+        vec!["diff", a.to_str().unwrap()],
+        vec![
+            "diff",
+            a.to_str().unwrap(),
+            a.to_str().unwrap(),
+            a.to_str().unwrap(),
+        ],
+    ] {
+        let o = run(&dir, &args);
+        assert!(
+            !o.status.success(),
+            "`pl {}` must not silently compare something else",
+            args.join(" ")
+        );
+    }
+}
+
+/// `pl sanger` answers "did my clone work?", so a difference inside a gene
+/// must be reported as what it does to the gene and not only as a base.
+#[test]
+fn sanger_says_what_a_difference_does_to_the_protein() {
+    let dir = scratch("sanger-consequence");
+    let seq = plasmid_seq();
+    let a = write(&dir, "a.gb", &genbank_cds("a", &seq));
+
+    // A read over the gene carrying one base deleted from inside it.
+    let mut read: String = seq[60..220].to_string();
+    read.remove(63); // reference base 124
+    let o = run(
+        &dir,
+        &["sanger", "--ref", a.to_str().unwrap(), "--read", &read],
+    );
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert!(
+        out.contains("testGene") && out.contains("frameshift"),
+        "the consequence, not just the base: {out}"
+    );
+
+    // A clean read says nothing about proteins, because nothing happened to
+    // them -- an empty finding is not printed as a finding.
+    let clean = &seq[60..220];
+    let o = run(
+        &dir,
+        &["sanger", "--ref", a.to_str().unwrap(), "--read", clean],
+    );
+    let out = stdout(&o);
+    assert!(
+        out.contains("no difference worth acting on") && !out.contains("testGene"),
+        "a clean read must not list an untouched gene: {out}"
+    );
+}

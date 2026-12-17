@@ -466,6 +466,71 @@ pub fn unplaced_sentence(u: &pl_sanger::Unplaced) -> String {
     }
 }
 
+/// What a report's differences do to the construct's annotated proteins, as
+/// the panel prints them: the sentence and whether it is damaging.
+///
+/// A function and not inline in the panel so that it can be asserted. The two
+/// things worth asserting are both about what is NOT said: a difference the
+/// basecaller cannot stand behind must not raise an alarm about a protein, and
+/// a protein that came through must be reported as having come through rather
+/// than by silence.
+///
+/// # What is filtered, and why there
+///
+/// Runs are merged before anything is judged, because a thirty-base deletion
+/// is one event and `Confidence` is then a property of that event rather than
+/// of thirty rows. A merged run is dropped when it is [`Confidence::Low`] —
+/// which, by [`pl_sanger::consequence::Change::confidence`]'s best-column
+/// rule, means every column in it was below the threshold. That is exactly
+/// when the panel's verdict line has already called the difference as likely
+/// to be the read as the clone, so the two cannot disagree.
+pub fn consequence_lines(
+    mol: &pl_core::Molecule,
+    report: &pl_sanger::Report,
+    fallback: pl_core::translate::Code,
+) -> Vec<(String, bool)> {
+    let n = mol.seq.len() as u64;
+    let changes: Vec<pl_sanger::consequence::Change> =
+        pl_sanger::consequence::merge(&report.discrepancies, n)
+            .into_iter()
+            .filter(|c| c.confidence != pl_sanger::Confidence::Low)
+            .collect();
+    let found = pl_sanger::consequence::effects(mol, &changes, fallback);
+    if !found.is_empty() {
+        return found
+            .into_iter()
+            .map(|v| {
+                (
+                    format!("{}: {}", v.cds, v.describe()),
+                    v.effect.is_damaging(),
+                )
+            })
+            .collect();
+    }
+    if changes.is_empty() {
+        // Nothing survived the threshold, and the verdict line above has
+        // already said so. A sentence about proteins here would imply they had
+        // been read, which they were not.
+        return Vec::new();
+    }
+    if mol
+        .features
+        .iter()
+        .any(|f| pl_sanger::consequence::cds_of(f, n).is_some())
+    {
+        // SAID, not left unsaid: `pl diff`, `pl sanger` and the MCP server all
+        // state this, and an absent line reads as "nobody asked" just as
+        // readily as "nothing broke".
+        vec![("no annotated protein is altered".to_string(), false)]
+    } else {
+        vec![(
+            "no CDS is annotated on this construct, so nothing is said here about proteins"
+                .to_string(),
+            false,
+        )]
+    }
+}
+
 /// One discrepancy as the columns `pl sanger` prints, so the two cannot drift.
 ///
 /// Returns `(position, change, quality, kind, confidence)`.
@@ -643,6 +708,124 @@ pub mod tests {
         ))
         .expect("the demo construct");
         pl_fileio::load(&data).expect("it parses").0
+    }
+
+    /// A read over AmpR (700..1560 of the demo construct) with `edit` applied
+    /// to the copy that is sequenced, and `quality` on every base.
+    fn report_over_ampr(
+        edit: impl Fn(&mut Vec<u8>),
+        quality: u8,
+    ) -> (pl_core::Molecule, pl_sanger::Report) {
+        let m = demo();
+        let mut seq: Vec<u8> = m.seq[800..1400].to_ascii_uppercase();
+        edit(&mut seq);
+        let q = vec![quality; seq.len()];
+        let rep =
+            pl_sanger::compare_reporting(&seq, &q, &m.seq, true, &pl_sanger::Params::default())
+                .expect("a read taken from the construct places on it");
+        (m, rep)
+    }
+
+    fn code() -> pl_core::translate::Code {
+        pl_core::translate::TABLE11
+    }
+
+    #[test]
+    fn a_confident_frameshift_is_named_with_its_gene() {
+        // Reference base 1000 is inside AmpR.
+        let (m, rep) = report_over_ampr(
+            |s| {
+                s.remove(199);
+            },
+            45,
+        );
+        let got = consequence_lines(&m, &rep, code());
+        assert_eq!(got.len(), 1, "{got:#?}");
+        assert!(
+            got[0].0.starts_with("AmpR: frameshift"),
+            "the gene and what happened to it: {:?}",
+            got[0].0
+        );
+        assert!(got[0].1, "a frameshift is damaging");
+    }
+
+    /// A base the basecaller cannot stand behind must not raise an alarm about
+    /// a protein. The panel greys such a row and its verdict line calls it as
+    /// likely to be the read as the clone; a `frameshift` headline beside that
+    /// would contradict it.
+    #[test]
+    fn a_dismissible_difference_raises_no_alarm() {
+        let (m, rep) = report_over_ampr(
+            |s| {
+                s.remove(199);
+            },
+            8,
+        );
+        assert_eq!(
+            rep.discrepancies
+                .iter()
+                .filter(|d| d.confidence == pl_sanger::Confidence::Low)
+                .count(),
+            rep.discrepancies.len(),
+            "the premise: every column here is below Q20"
+        );
+        assert!(
+            consequence_lines(&m, &rep, code()).is_empty(),
+            "nothing survived the threshold, so nothing may be claimed about the protein"
+        );
+    }
+
+    /// A protein that came through is REPORTED as having come through. Silence
+    /// reads as "nobody asked" just as readily as "nothing broke".
+    #[test]
+    fn a_protein_that_survives_is_said_to_survive() {
+        // Reference base 801 is in `ori` (60..648 is upstream; 801 is between
+        // features), not in any CDS.
+        let m = demo();
+        let mut seq: Vec<u8> = m.seq[100..700].to_ascii_uppercase();
+        seq[200] = if seq[200] == b'A' { b'C' } else { b'A' };
+        let q = vec![45u8; seq.len()];
+        let rep =
+            pl_sanger::compare_reporting(&seq, &q, &m.seq, true, &pl_sanger::Params::default())
+                .unwrap();
+        assert_eq!(
+            rep.discrepancies.len(),
+            1,
+            "the premise: one real difference"
+        );
+        let got = consequence_lines(&m, &rep, code());
+        assert_eq!(
+            got,
+            vec![("no annotated protein is altered".to_string(), false)],
+            "a difference outside every CDS is still answered"
+        );
+    }
+
+    #[test]
+    fn a_construct_with_no_cds_says_so_rather_than_claiming_nothing_broke() {
+        let mut m = demo();
+        m.features.retain(|f| !f.kind.eq_ignore_ascii_case("CDS"));
+        let mut seq: Vec<u8> = m.seq[800..1400].to_ascii_uppercase();
+        seq.remove(199);
+        let q = vec![45u8; seq.len()];
+        let rep =
+            pl_sanger::compare_reporting(&seq, &q, &m.seq, true, &pl_sanger::Params::default())
+                .unwrap();
+        let got = consequence_lines(&m, &rep, code());
+        assert_eq!(got.len(), 1);
+        assert!(
+            got[0].0.contains("no CDS is annotated"),
+            "not the same claim as `no protein is altered`: {:?}",
+            got[0].0
+        );
+        assert!(!got[0].1, "an unanswered question is not an alarm");
+    }
+
+    #[test]
+    fn a_clean_read_says_nothing_about_proteins() {
+        let (m, rep) = report_over_ampr(|_| {}, 45);
+        assert!(rep.discrepancies.is_empty(), "the premise: a perfect read");
+        assert!(consequence_lines(&m, &rep, code()).is_empty());
     }
 
     fn done(r: &mut Read) {

@@ -40,6 +40,7 @@ USAGE:
     pl trace   <file.ab1>... [--svg F]   read or draw a Sanger chromatogram
     pl orfs    <file> [--table N]        open reading frames, six frames
     pl sanger  <read>... --ref <file>    did the clone work?
+    pl diff    <reference> <query>        what changed between two molecules
     pl annotate <file>...                find known features in a plasmid
     pl seqstat <file>... [--protein]     composition, and what the CDSs weigh
                [--codon] [--repeats]     codon usage; repeats and homopolymers
@@ -284,8 +285,8 @@ UPDATE OPTIONS:
 GLOBAL:
     --json                       machine-readable output. Taken by info, digest,
                                  find-motif, find, library, tm, goldengate,
-                                 sanger, orfs, primers, design, trace and
-                                 seqstat; every other verb refuses it as an
+                                 sanger, diff, orfs, primers, design, trace
+                                 and seqstat; every other verb refuses it as an
                                  unknown option
 
 Formats are detected from content, never from the file extension.
@@ -340,6 +341,7 @@ fn main() -> ExitCode {
         "design" => cmd_design(rest),
         "orfs" => cmd_orfs(rest),
         "sanger" => cmd_sanger(rest),
+        "diff" => cmd_diff(rest),
         "annotate" => cmd_annotate(rest),
         "seqstat" => cmd_seqstat(rest),
         "gel" => cmd_gel(rest),
@@ -4630,7 +4632,7 @@ fn confidence_note(c: pl_sanger::Confidence, dropped: bool) -> &'static str {
 fn cmd_sanger(args: &[String]) -> Result<(), String> {
     let a = parse_args(
         args,
-        &["ref", "ref-seq", "read", "min-quality"],
+        &["ref", "ref-seq", "read", "min-quality", "table"],
         &["circular", "all", "json"],
     )?;
 
@@ -4641,11 +4643,16 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
             .map_err(|_| format!("--min-quality {v:?}: expected 0 to 93"))?;
     }
 
-    let (reference, circular, ref_label) = match a.get("ref-seq") {
+    // The reference MOLECULE is kept, not just its bases: its CDS annotations
+    // are what turn `1432 C>T` into an answer about a protein. `--ref-seq`
+    // carries no annotations, so that path reports bases only -- a real
+    // difference in what can be said, not a degraded version of it.
+    let (reference, circular, ref_label, ref_mol) = match a.get("ref-seq") {
         Some(s) => (
             s.as_bytes().to_vec(),
             a.has("circular"),
             "<--ref-seq>".into(),
+            None,
         ),
         None => {
             let path = a.get("ref").ok_or("give --ref <file> or --ref-seq")?;
@@ -4662,9 +4669,17 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
                 mol.seq.clone(),
                 mol.topology.is_circular(),
                 path.display().to_string(),
+                Some(mol),
             )
         }
     };
+
+    let table: u8 = match a.get("table") {
+        Some(v) => v.parse().map_err(|e| format!("--table: {e}"))?,
+        None => 11,
+    };
+    let fallback = pl_core::translate::table(table)
+        .ok_or_else(|| format!("--table {table}: not an NCBI genetic code"))?;
 
     // Reads: either sequences on the command line or chromatograms on disk.
     let mut reads: Vec<SangerRead> = Vec::new();
@@ -4731,6 +4746,28 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
                                 None => "null".into(),
                             }
                         );
+                    }
+                    print!("], \"coding\": [");
+                    if let Some(mol) = &ref_mol {
+                        let changes =
+                            pl_sanger::consequence::merge(&r.discrepancies, reference.len() as u64);
+                        for (k, v) in pl_sanger::consequence::effects(mol, &changes, fallback)
+                            .iter()
+                            .enumerate()
+                        {
+                            print!(
+                                "{}{{\"cds\": {}, \"effect\": {}, \"damaging\": {}, \"residue\": {}, \"bases\": {}}}",
+                                if k == 0 { "" } else { ", " },
+                                json_str(&v.cds),
+                                json_str(v.effect.as_str()),
+                                v.effect.is_damaging(),
+                                match v.first_changed {
+                                    Some(x) => x.to_string(),
+                                    None => "null".into(),
+                                },
+                                v.bases
+                            );
+                        }
                     }
                     println!("]}}{comma}");
                 }
@@ -4808,6 +4845,23 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
                 confidence_note(d.confidence, rd.quality_dropped)
             );
         }
+
+        // What those bases do to the proteins, which is the question they are
+        // a proxy for. Runs are merged first, because a thirty-base deletion
+        // is one event; a run is then dropped on the same grounds the base
+        // list drops one, so the two cannot disagree about what is worth
+        // acting on.
+        if let Some(mol) = &ref_mol {
+            let changes: Vec<pl_sanger::consequence::Change> =
+                pl_sanger::consequence::merge(&r.discrepancies, reference.len() as u64)
+                    .into_iter()
+                    .filter(|c| a.has("all") || c.confidence != pl_sanger::Confidence::Low)
+                    .collect();
+            for v in pl_sanger::consequence::effects(mol, &changes, fallback) {
+                println!("  → {}: {}", v.cds, v.describe());
+            }
+        }
+
         let low = r.count(pl_sanger::Confidence::Low);
         if r.clean() {
             println!("  no difference worth acting on");
@@ -4831,6 +4885,293 @@ fn cmd_sanger(args: &[String]) -> Result<(), String> {
              {}",
             if unplaced == 1 { "it" } else { "them" }
         );
+    }
+    Ok(())
+}
+
+/// `kind`, `reference → query` and the size, for one merged change.
+fn diff_line(c: &pl_sanger::consequence::Change) -> String {
+    let show = |b: &[u8]| -> String {
+        if b.is_empty() {
+            "–".into()
+        } else if b.len() <= 12 {
+            // Upper case for display only. The bases are carried through from
+            // the file, and GenBank writes its sequence in lower case, so an
+            // untouched run reads as `acc` where every other sequence this
+            // tool prints is upper case.
+            String::from_utf8_lossy(&b.to_ascii_uppercase()).into_owned()
+        } else {
+            format!(
+                "{}…{} ({} bp)",
+                String::from_utf8_lossy(&b[..5].to_ascii_uppercase()),
+                String::from_utf8_lossy(&b[b.len() - 3..].to_ascii_uppercase()),
+                b.len()
+            )
+        }
+    };
+    let kind = match c.kind {
+        pl_sanger::Op::Mismatch if c.reference.len() == 1 => "substitution".to_string(),
+        pl_sanger::Op::Mismatch => format!("{} substitutions", c.reference.len()),
+        pl_sanger::Op::Deletion => format!("deletion, {} bp", c.reference.len()),
+        pl_sanger::Op::Insertion => format!("insertion, {} bp", c.query.len()),
+        pl_sanger::Op::Match => "match".to_string(),
+    };
+    format!(
+        "{:>9}  {} → {}   {kind}",
+        c.at,
+        show(&c.reference),
+        show(&c.query)
+    )
+}
+
+fn cmd_diff(args: &[String]) -> Result<(), String> {
+    let a = parse_args(args, &["table", "max"], &["circular", "linear", "json"])?;
+    if a.files.len() != 2 {
+        return Err("give two files: pl diff <reference> <query>".into());
+    }
+    let table: u8 = match a.get("table") {
+        Some(v) => v.parse().map_err(|e| format!("--table: {e}"))?,
+        None => 11,
+    };
+    let fallback = pl_core::translate::table(table)
+        .ok_or_else(|| format!("--table {table}: not an NCBI genetic code"))?;
+    let max: usize = match a.get("max") {
+        Some(v) => v.parse().map_err(|e| format!("--max: {e}"))?,
+        None => 50,
+    };
+
+    let load = |path: &std::path::Path, what: &str| -> Result<pl_core::Molecule, String> {
+        let data = read(path)?;
+        let (mol, _, report) =
+            load_with_report(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+        note_first_record_only(&path.display().to_string(), &report, what);
+        Ok(mol)
+    };
+    let refm = load(&a.files[0], "used as the reference")?;
+    let qm = load(&a.files[1], "used as the query")?;
+    let ref_label = a.files[0].display().to_string();
+    let q_label = a.files[1].display().to_string();
+
+    // Topology comes from the reference file, because whether a molecule is
+    // circular is a fact about the molecule. The overrides are for a file that
+    // records it wrongly, and `--linear` is offered beside `--circular` so that
+    // "treat this as a line" is sayable at all: a circular reference is the
+    // default for most of this corpus.
+    let circular = if a.has("linear") {
+        false
+    } else if a.has("circular") {
+        true
+    } else {
+        refm.topology.is_circular()
+    };
+
+    if refm.seq.is_empty() || qm.seq.is_empty() {
+        return Err("one of these molecules has no sequence".into());
+    }
+
+    let p = pl_sanger::Params::default();
+    let n = refm.seq.len() as u64;
+    let report = pl_sanger::compare_reporting(&qm.seq, &[], &refm.seq, circular, &p);
+
+    let report = match report {
+        Ok(r) => r,
+        Err(e) => {
+            // Not an error: "these are not the same molecule" is an answer, and
+            // it is a different answer from "this pair is too large to align",
+            // which `Unplaced` keeps apart.
+            if a.has("json") {
+                println!(
+                    "{{\n  \"reference\": {},\n  \"query\": {},\n  \"placed\": false,\n  \"why\": {}\n}}",
+                    json_str(&ref_label),
+                    json_str(&q_label),
+                    json_str(&e.to_string())
+                );
+            } else {
+                println!("{ref_label} → {q_label}");
+                println!("  {e}");
+            }
+            return Ok(());
+        }
+    };
+
+    let changes = pl_sanger::consequence::merge(&report.discrepancies, n);
+    let annotated = refm
+        .features
+        .iter()
+        .any(|f| pl_sanger::consequence::cds_of(f, n).is_some());
+
+    // Per change, which coding regions it lands in and what it does to each.
+    let per_change: Vec<Vec<pl_sanger::consequence::Consequence>> = changes
+        .iter()
+        .map(|c| pl_sanger::consequence::effects(&refm, std::slice::from_ref(c), fallback))
+        .collect();
+
+    // And per coding region, what all of its changes do together, which is not
+    // the sum of the above: two compensating indels are each a frameshift and
+    // together are not.
+    let combined = pl_sanger::consequence::effects(&refm, &changes, fallback);
+
+    // Where the query's own base 1 sits on the reference. Only stated for a
+    // forward placement: on a reversed one the query's first base is at the
+    // other end of the span and this number would name the wrong base.
+    let starts_at = (!report.reversed).then_some(report.covered.0);
+
+    if a.has("json") {
+        println!("{{");
+        println!("  \"reference\": {},", json_str(&ref_label));
+        println!("  \"query\": {},", json_str(&q_label));
+        println!("  \"reference_len\": {},", refm.seq.len());
+        println!("  \"query_len\": {},", qm.seq.len());
+        println!("  \"circular\": {circular},");
+        println!("  \"placed\": true,");
+        println!("  \"reversed\": {},", report.reversed);
+        println!("  \"wrapped\": {},", report.wrapped);
+        println!("  \"identity\": {:.6},", report.identity);
+        match starts_at {
+            Some(v) => println!("  \"query_starts_at\": {v},"),
+            None => println!("  \"query_starts_at\": null,"),
+        }
+        println!("  \"differences\": [");
+        for (i, c) in changes.iter().enumerate() {
+            let comma = if i + 1 == changes.len() { "" } else { "," };
+            print!(
+                "    {{\"at\": {}, \"kind\": {}, \"ref\": {}, \"query\": {}, \"bases\": {}, \"consequences\": [",
+                c.at,
+                json_str(match c.kind {
+                    pl_sanger::Op::Mismatch => "substitution",
+                    pl_sanger::Op::Deletion => "deletion",
+                    pl_sanger::Op::Insertion => "insertion",
+                    pl_sanger::Op::Match => "match",
+                }),
+                json_str(&String::from_utf8_lossy(&c.reference)),
+                json_str(&String::from_utf8_lossy(&c.query)),
+                c.length_change()
+            );
+            for (k, v) in per_change[i].iter().enumerate() {
+                print!(
+                    "{}{{\"cds\": {}, \"effect\": {}, \"residue\": {}, \"protein_len\": {}}}",
+                    if k == 0 { "" } else { ", " },
+                    json_str(&v.cds),
+                    json_str(v.effect.as_str()),
+                    match v.first_changed {
+                        Some(r) => r.to_string(),
+                        None => "null".into(),
+                    },
+                    v.before.len()
+                );
+            }
+            println!("]}}{comma}");
+        }
+        println!("  ],");
+        println!("  \"coding\": [");
+        for (i, v) in combined.iter().enumerate() {
+            let comma = if i + 1 == combined.len() { "" } else { "," };
+            println!(
+                "    {{\"cds\": {}, \"effect\": {}, \"damaging\": {}, \"residue\": {}, \"bases\": {}, \"before\": {}, \"after\": {}}}{comma}",
+                json_str(&v.cds),
+                json_str(v.effect.as_str()),
+                v.effect.is_damaging(),
+                match v.first_changed {
+                    Some(r) => r.to_string(),
+                    None => "null".into(),
+                },
+                v.bases,
+                json_str(&String::from_utf8_lossy(&v.before)),
+                json_str(&String::from_utf8_lossy(&v.after)),
+            );
+        }
+        println!("  ]");
+        println!("}}");
+        return Ok(());
+    }
+
+    println!("{ref_label} → {q_label}");
+    println!(
+        "  {} bp → {} bp   {} strand   {:.2}% identity",
+        refm.seq.len(),
+        qm.seq.len(),
+        if report.reversed {
+            "reverse"
+        } else {
+            "forward"
+        },
+        report.identity * 100.0
+    );
+    if let Some(s) = starts_at {
+        if s != 1 {
+            println!("  the query's first base is reference base {s}");
+        }
+    }
+    if report.wrapped {
+        println!("  the alignment crosses the origin");
+    }
+
+    if changes.is_empty() {
+        if refm.seq.len() == qm.seq.len() && starts_at.is_some_and(|s| s != 1) {
+            // The commonest false alarm in this comparison, named as the
+            // non-event it is: a circular molecule has no first base, and two
+            // files of one plasmid routinely disagree about where to start.
+            println!("  identical — the same sequence written from a different origin");
+        } else {
+            println!("  identical");
+        }
+        return Ok(());
+    }
+
+    let damaging = combined.iter().filter(|v| v.effect.is_damaging()).count();
+    println!(
+        "  {} difference{}{}",
+        changes.len(),
+        if changes.len() == 1 { "" } else { "s" },
+        if !annotated {
+            String::new()
+        } else if damaging == 0 {
+            ", no coding region altered".into()
+        } else {
+            format!(", {damaging} coding region(s) altered")
+        }
+    );
+    println!();
+
+    for (i, c) in changes.iter().enumerate() {
+        if i == max {
+            println!("  … {} more — see --max", changes.len() - max);
+            break;
+        }
+        println!("{}", diff_line(c));
+        for v in &per_change[i] {
+            println!("             in {}: {}", v.cds, v.describe());
+        }
+    }
+
+    if !annotated {
+        println!();
+        println!(
+            "  no CDS is annotated in {ref_label}, so nothing is said here about proteins; \
+             annotate it first (pl annotate) to get that"
+        );
+        return Ok(());
+    }
+
+    // The combined reading, printed only where it adds something the
+    // per-difference lines did not already say.
+    let worth_repeating: Vec<&pl_sanger::consequence::Consequence> = combined
+        .iter()
+        .filter(|v| {
+            let mine = changes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| per_change[*i].iter().any(|w| w.cds == v.cds))
+                .count();
+            mine > 1
+        })
+        .collect();
+    if !worth_repeating.is_empty() {
+        println!();
+        println!("  with every difference applied together:");
+        for v in worth_repeating {
+            println!("    {}: {}", v.cds, v.describe());
+        }
     }
     Ok(())
 }

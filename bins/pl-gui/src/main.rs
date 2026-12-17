@@ -9780,6 +9780,32 @@ impl App {
             r.report_for(ref_len.unwrap_or(0))
         };
 
+        // WHAT THE DIFFERENCES DO, which is the question the bases are a proxy
+        // for. Owned before anything paints, like every other render input in
+        // this panel: it reads the document AND the report, and the borrow
+        // checker will not hold both across `ui` closures.
+        //
+        // Runs are merged first -- a thirty-base deletion is one event, not
+        // thirty -- and a run is dropped on exactly the grounds the base rows
+        // grey one out, so the two cannot disagree about what is worth acting
+        // on. `pl_sanger::consequence::effects` is the same function `pl diff`,
+        // `pl sanger` and the MCP server call, and `Consequence::describe` the
+        // same sentence, so no surface can phrase this differently from another.
+        let consequences: Vec<(String, bool)> = match (report, self.document()) {
+            (Some(rep), Some(d)) => {
+                let mol = d.molecule();
+                // The feature's own `/transl_table` wins inside
+                // `consequence_lines`; this is only the fallback for features
+                // that name none, read off the molecule as the aa track reads
+                // it.
+                let fallback = aa::modal_table(mol)
+                    .or_else(|| pl_core::translate::table(self.layout.code))
+                    .unwrap_or(pl_core::translate::TABLE11);
+                reads::consequence_lines(mol, rep, fallback)
+            }
+            _ => Vec::new(),
+        };
+
         // THE VERDICT LINE, which always carries coverage. Never a bare
         // identity percentage, and the panel renders NO single-glyph verdict
         // for the construct as a whole: 100% identity over 200 aligned columns
@@ -9928,6 +9954,34 @@ impl App {
             ui.label(RichText::new(note).size(11.0).color(pal(ui).muted));
         }
         ui.separator();
+
+        // THE CONSEQUENCES, above the bases that evidence them. A reader
+        // deciding whether to keep a clone wants the protein, and a position
+        // is only the route to it.
+        //
+        // An unaltered protein is REPORTED as unaltered, the way the other
+        // three surfaces report it. Silence here would be read as "nothing was
+        // checked" just as readily as "nothing broke", and those are different
+        // answers. The one silence left is a read whose every difference is
+        // below Q20: the verdict line above has already dismissed them, and
+        // saying anything about proteins would imply they had been read.
+        if !consequences.is_empty() {
+            for (line, damaging) in &consequences {
+                ui.label(
+                    RichText::new(line)
+                        .size(11.5)
+                        // The WORD carries the severity -- `frameshift`,
+                        // `premature stop` -- and the colour is a second
+                        // channel, never the only one.
+                        .color(if *damaging {
+                            pal(ui).warn
+                        } else {
+                            pal(ui).muted
+                        }),
+                );
+            }
+            ui.add_space(4.0);
+        }
 
         // THE DIFFERENCES. A claim about the CONSTRUCT, so the rows name
         // reference coordinates; evidenced by the TRACE, so double-clicking one

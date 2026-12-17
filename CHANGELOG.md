@@ -27,6 +27,50 @@ which.
 
 ### Added
 
+- **What changed between two sequences, and what it does.** A new verb,
+  `pl diff`, a new module `pl_sanger::consequence`, a new MCP tool
+  `compare_molecules`, and the same answer added to `pl sanger` and to the
+  GUI's Reads panel.
+
+  `pl sanger` could already place a read on a reference and list the columns
+  that differ. Two things were missing from that list, and both are the kind of
+  gap that produces a confident wrong answer rather than no answer:
+
+  - **One event was reported as many.** A thirty-base deletion came back as
+    thirty rows. "Thirty differences" and "one difference, thirty bases long"
+    are different claims about a clone. Runs of adjacent columns are now merged
+    into one finding, across the origin of a circular molecule as well as
+    inside it.
+  - **A base position is not an answer to "did my clone work?"** Whether the
+    protein survives is. Each difference is now reported against the coding
+    regions the reference annotates — synonymous, missense, premature stop,
+    frameshift, in-frame indel, start lost, stop lost — honouring
+    `/codon_start` and each feature's own `/transl_table`, and accounting for
+    the strand the gene is on. The effect is computed by applying the change,
+    re-extracting the coding sequence and re-translating it, not by codon
+    arithmetic: that is what makes a substitution spanning a codon boundary, an
+    indel at a splice junction and a minus-strand gene come out right without
+    three separate cases to get wrong.
+
+  `pl diff` is that comparison between two files rather than between a
+  chromatogram and a file. It reuses `pl-sanger`'s aligner rather than adding a
+  second one, so the traceback budget that stops a large pair from asking for
+  memory the machine does not have applies here too, and a pair too large to
+  align is reported as declined rather than as unchanged.
+
+  **Rotation is handled, and it is the headline.** A circular molecule has no
+  first base; two files of one plasmid saved by different programs routinely
+  start at different points, and comparing them directly says every base
+  changed. That is now reported as *identical — the same sequence written from
+  a different origin*, with the turn named.
+
+  Two boundary cases are pinned by tests because each is wrong in the direction
+  that makes a usable clone look ruined: bases inserted immediately before a
+  start codon change the ribosome binding site and not the protein, so they are
+  not counted as coding; and a difference the basecaller cannot stand behind
+  raises no alarm about a protein, matching the row the panel already greys
+  out.
+
 - **What a sequence is made of, and what the protein it encodes will weigh.** A
   new crate, `pl-seqstat`, and a new verb, `pl seqstat`. Four questions this
   tree could compute the inputs to and never answered:

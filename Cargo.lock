@@ -2518,6 +2518,7 @@ dependencies = [
  "pl-enzymes",
  "pl-features",
  "pl-fileio",
+ "pl-sanger",
  "pl-seqstat",
  "pl-thermo",
 ]

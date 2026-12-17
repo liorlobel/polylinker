@@ -292,6 +292,34 @@ fn tool_list() -> Vec<Value> {
             &[],
         ),
         tool(
+            "compare_molecules",
+            "What changed between two sequence files: substitutions, insertions \
+             and deletions as whole events rather than one row per base, and -- \
+             where the reference annotates a CDS -- what each change does to the \
+             protein, naming the gene. Rotation is handled: a circular molecule \
+             has no first base, so two files of the same plasmid routinely start \
+             at different points, and this reports that as the same sequence \
+             written from a different origin instead of as every base changed. \
+             Honours each feature's /codon_start and /transl_table. The strand a \
+             gene sits on is accounted for, so a change is complemented before \
+             it is read as a codon.",
+            vec![
+                ("reference", "string", "Path to the file to compare against"),
+                ("query", "string", "Path to the file to compare"),
+                (
+                    "table",
+                    "number",
+                    "NCBI transl_table for features that name none; default 11",
+                ),
+                (
+                    "circular",
+                    "string",
+                    "`true` or `false` to override the reference file's topology",
+                ),
+            ],
+            &["reference", "query"],
+        ),
+        tool(
             "melting_temperature",
             "Nearest-neighbour Tm for one or more oligos.",
             vec![("oligos", "string", "Comma-separated sequences")],
@@ -674,6 +702,127 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
             let mut lines = first_record_only(&report);
             lines.extend(cuts);
             text_result(lines.join("\n"))
+        }
+        "compare_molecules" => {
+            let (refm, ref_report) = load(&text_arg(a, "reference")?)?;
+            let (qm, q_report) = load(&text_arg(a, "query")?)?;
+            if refm.seq.is_empty() || qm.seq.is_empty() {
+                return Err("one of these molecules has no sequence".into());
+            }
+            let table = a
+                .get("table")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as u8)
+                .unwrap_or(11);
+            let fallback = pl_core::translate::table(table)
+                .ok_or_else(|| format!("table {table}: not an NCBI genetic code"))?;
+            let circular = match a.get("circular").and_then(|v| v.as_str()) {
+                Some("true") => true,
+                Some("false") => false,
+                Some(other) => return Err(format!("circular {other:?}: expected true or false")),
+                None => refm.topology.is_circular(),
+            };
+
+            let mut l = first_record_only(&ref_report);
+            l.extend(first_record_only(&q_report));
+            let p = pl_sanger::Params::default();
+            let n = refm.seq.len() as u64;
+            match pl_sanger::compare_reporting(&qm.seq, &[], &refm.seq, circular, &p) {
+                // Not an error: "these are not the same molecule" is an answer,
+                // and `Unplaced` keeps it apart from "this pair is too large to
+                // align", which is an answer about a limit.
+                Err(e) => l.push(e.to_string()),
+                Ok(r) => {
+                    l.push(format!(
+                        "{} bp vs {} bp, {} strand, {:.2}% identity over {} aligned column(s)",
+                        refm.seq.len(),
+                        qm.seq.len(),
+                        if r.reversed { "reverse" } else { "forward" },
+                        r.identity * 100.0,
+                        r.alignment.ops.len()
+                    ));
+                    if !r.reversed && r.covered.0 != 1 {
+                        l.push(format!(
+                            "The query's first base is reference base {}.",
+                            r.covered.0
+                        ));
+                    }
+                    let changes = pl_sanger::consequence::merge(&r.discrepancies, n);
+                    if changes.is_empty() {
+                        l.push(
+                            if refm.seq.len() == qm.seq.len() && r.covered.0 != 1 && !r.reversed {
+                                "Identical -- the same sequence written from a different origin."
+                                    .to_string()
+                            } else {
+                                "Identical.".to_string()
+                            },
+                        );
+                    } else {
+                        l.push(format!("{} difference(s):", changes.len()));
+                        for c in changes.iter().take(200) {
+                            let show = |b: &[u8]| -> String {
+                                if b.is_empty() {
+                                    "-".into()
+                                } else if b.len() <= 20 {
+                                    String::from_utf8_lossy(&b.to_ascii_uppercase()).into_owned()
+                                } else {
+                                    format!("{} bases", b.len())
+                                }
+                            };
+                            l.push(format!(
+                                "  {} {} -> {} ({})",
+                                c.at,
+                                show(&c.reference),
+                                show(&c.query),
+                                match c.kind {
+                                    pl_sanger::Op::Mismatch => "substitution".to_string(),
+                                    pl_sanger::Op::Deletion =>
+                                        format!("deletion of {} bp", c.reference.len()),
+                                    pl_sanger::Op::Insertion =>
+                                        format!("insertion of {} bp", c.query.len()),
+                                    pl_sanger::Op::Match => "match".to_string(),
+                                }
+                            ));
+                            for v in pl_sanger::consequence::effects(
+                                &refm,
+                                std::slice::from_ref(c),
+                                fallback,
+                            ) {
+                                l.push(format!("    in {}: {}", v.cds, v.describe()));
+                            }
+                        }
+                        if changes.len() > 200 {
+                            l.push(format!("  ... and {} more", changes.len() - 200));
+                        }
+                        // Whether the proteins survive is the question the bases
+                        // are a proxy for, so it is stated either way -- an
+                        // unsaid "nothing broke" is indistinguishable from an
+                        // unasked question.
+                        let all = pl_sanger::consequence::effects(&refm, &changes, fallback);
+                        let broken: Vec<&pl_sanger::consequence::Consequence> =
+                            all.iter().filter(|v| v.effect.is_damaging()).collect();
+                        if !refm
+                            .features
+                            .iter()
+                            .any(|f| pl_sanger::consequence::cds_of(f, n).is_some())
+                        {
+                            l.push(
+                                "No CDS is annotated in the reference, so nothing is said here \
+                                 about proteins."
+                                    .to_string(),
+                            );
+                        } else if broken.is_empty() {
+                            l.push("No annotated protein is altered.".to_string());
+                        } else {
+                            l.push("With every difference applied together:".to_string());
+                            for v in broken {
+                                l.push(format!("  {}: {}", v.cds, v.describe()));
+                            }
+                        }
+                    }
+                }
+            }
+            text_result(l.join("\n"))
         }
         "sequence_statistics" => {
             // A protein first, because `residues` needs no file and a caller
