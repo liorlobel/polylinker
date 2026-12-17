@@ -25,6 +25,23 @@ which.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-17
+
+Two questions this tree could compute the inputs to and never answered. *What
+changed between my clone and the reference* now comes back as one finding per
+event rather than one row per differing column, and each finding is named
+against the gene it lands in — synonymous, missense, premature stop,
+frameshift, start lost — from the new `pl diff`, from `pl sanger`, from the
+editor's Reads panel and from the MCP server alike. *What is this sequence
+made of* is a new crate, `pl-seqstat`, and a new verb: protein mass,
+isoelectric point and extinction, codon usage and GC3, CpG content and
+islands, Rho-independent terminators. Beside them, `pl digest --absent-from`
+answers the half of the cloner's question that no filtering of one digest
+could, the editor says what a selected CDS weighs, and two numbers already on
+screen are corrected — a GC percentage that never said what it was over, and a
+codon table computed over raw bases in frame 0 rather than over the molecule's
+own CDSs.
+
 ### Added
 
 - **What changed between two sequences, and what it does.** A new verb,
@@ -4155,7 +4172,16 @@ First public release.
 - **No manifest signature.** `SHA256SUMS.txt` shipped unsigned, so the release
   page proved integrity and not origin. Added in 0.1.2.
 
-[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.14.0
+[0.13.7]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.7
+[0.13.6]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.6
+[0.13.5]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.5
+[0.13.4]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.4
+[0.13.3]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.3
+[0.13.2]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.2
+[0.13.1]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.1
+[0.13.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.0
 [0.12.1]: https://github.com/liorlobel/polylinker/releases/tag/v0.12.1
 [0.12.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.12.0
 [0.11.2]: https://github.com/liorlobel/polylinker/releases/tag/v0.11.2
