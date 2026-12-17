@@ -524,7 +524,7 @@ so it is a table of the two workflows rather than an adjective:
 | | `windows-x64` | `windows-arm64` |
 |---|---|---|
 | Where it lives in `ci.yml` | the `gate` job | the `test` job |
-| On every push and pull request | `cargo fmt`, `cargo clippy`, and the whole of `tools/ci.ps1` — 77 steps, with a ledger and the skip discipline `-ExpectedSkips` enforces | `cargo fmt`, `cargo clippy --locked`, `cargo test --workspace --lib --bins --locked`, `cargo build --workspace --release --locked`, and the integration suites of `pl-fileio`, `pl-features`, `pl-draw`, `pl-design`, `pl-update` and `pl` |
+| On every push and pull request | `cargo fmt`, `cargo clippy`, and the whole of `tools/ci.ps1` — 78 steps, with a ledger and the skip discipline `-ExpectedSkips` enforces | `cargo fmt`, `cargo clippy --locked`, `cargo test --workspace --lib --bins --locked`, `cargo build --workspace --release --locked`, and the integration suites of `pl-fileio`, `pl-features`, `pl-draw`, `pl-design`, `pl-mutate`, `pl-update` and `pl` |
 | `tools/ci.ps1` | yes | **never, on any trigger** |
 | A ledger, and `reconcile` comparing it to the other legs | yes | **no ledger exists for this platform** |
 | The PE icon and version resources, the 8.3 alias case | on every push | **nowhere** |
