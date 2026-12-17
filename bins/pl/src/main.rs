@@ -19,6 +19,7 @@ use std::process::ExitCode;
 // every verb here that used it answered about record 1 of a multi-record file
 // with nothing to say so. Import `load_with_report` and report, or refuse.
 use pl_fileio::{detect, fasta, genbank, load_with_report, snapgene, Format};
+use pl_sanger::{confidence_note, quality_absence};
 
 const USAGE: &str = "\
 pl -- Polylinker command line
@@ -4587,51 +4588,10 @@ impl SangerRead {
     }
 }
 
-/// The one sentence `pl` may print about a read whose quality values are empty.
-///
-/// `pl_abif::Trace::quality` comes back empty for two different reasons, and
-/// they are not interchangeable: the file genuinely carries no `PCON2`, or
-/// `PCON2` is in the directory and its payload lies outside the file. `pl-abif`
-/// built [`pl_abif::Trace::quality_was_dropped`] specifically to separate them,
-/// and says so where a caller will read it: "announcing 'no quality values in
-/// this file' about a file that has them is simply false."
-///
-/// Both CLI arms formed that sentence from emptiness alone, so a damaged
-/// `.ab1` printed output byte-identical to a control whose `PCON2` is genuinely
-/// absent — and the two lead somewhere different. "The facility sent no quality
-/// scores" is ordinary, believable and nothing to act on; "this file is
-/// damaged" is the remedy the software already knew about and was hiding. The
-/// Sanger side then reports every difference at
-/// [`pl_sanger::Confidence::Unknown`], which errs conservative, so nothing here
-/// produces a wrong base — it produces a user who re-sequences nothing because
-/// they were told the read is simply unscored.
-///
-/// The wording matches `bins/pl-gui/src/reads.rs`, the one caller that already
-/// obeyed the rule, so the two surfaces say the same thing about the same file.
-fn quality_absence(dropped: bool) -> &'static str {
-    if dropped {
-        "the quality values in this file could not be read"
-    } else {
-        "no quality values in this file"
-    }
-}
-
-/// The trailing note on one line of `pl sanger`'s difference list.
-///
-/// [`pl_sanger::Confidence::Unknown`] means this position carried no Phred
-/// score, which is the same fork [`quality_absence`] documents one line at a
-/// time: with a dropped `PCON2` the score exists and was lost, so "no quality"
-/// is as false here as it is in the header, and a reader scanning a column of
-/// `Q?  no quality` would carry the wrong conclusion away even after the
-/// header told them the truth.
-fn confidence_note(c: pl_sanger::Confidence, dropped: bool) -> &'static str {
-    match c {
-        pl_sanger::Confidence::High => "",
-        pl_sanger::Confidence::Low => "  low confidence",
-        pl_sanger::Confidence::Unknown if dropped => "  quality unreadable",
-        pl_sanger::Confidence::Unknown => "  no quality",
-    }
-}
+// `quality_absence` and `confidence_note` used to live here. They moved to
+// `pl-sanger` when `pl-mcp` became a third surface that prints them: see
+// `pl_sanger::quality_absence` for the reason the two things an empty
+// `Trace::quality` can mean must not be printed as one.
 
 fn cmd_sanger(args: &[String]) -> Result<(), String> {
     let a = parse_args(
@@ -9311,7 +9271,7 @@ Step 'python only in a comment' {
     /// back at `Confidence::Unknown`, which counts against being clean -- the
     /// cost is a user who re-downloads nothing.
     ///
-    /// TO RE-BREAK IT: in `quality_absence`, replace `if dropped {` with `if
+    /// TO RE-BREAK IT: in `pl_sanger::quality_absence`, replace `if dropped {` with `if
     /// false {`. The damaged fixture is then described with the plain sentence
     /// again and the `!said.contains("no quality")` assertion fails.
     #[test]

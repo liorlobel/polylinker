@@ -432,6 +432,131 @@ fn tool_list() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            "design_primers",
+            "Pick a PCR primer pair for a region of a molecule, with the \
+             thermodynamics, the attrition and the caveats attached. Reports \
+             the footprint Tm of each primer, the amplicon length, an \
+             annealing temperature per polymerase, and an off-target scan -- \
+             which covers THIS TEMPLATE ONLY and is not a substitute for a \
+             search against the host genome, as the report says on every run. \
+             The Tm window is on this model's 50 mM Na+ scale, where an \
+             ordinary PCR buffer sits about 5 C higher, so the numbers are \
+             comparable to each other rather than to a bench thermocycler's. \
+             A refusal carries the attrition tally -- how many candidates were \
+             enumerated and what each criterion rejected -- rather than an \
+             empty list, because `no pair` and `no pair under these \
+             constraints` are different answers. Writes nothing: the oligos \
+             are reported, not ordered.",
+            vec![
+                ("path", "string", "Path to the template file"),
+                (
+                    "region",
+                    "string",
+                    "The target as `A..B`, 1-based inclusive. On a circular \
+                     molecule A > B means the region crosses the origin, which \
+                     is ordinary on a plasmid.",
+                ),
+                (
+                    "mode",
+                    "string",
+                    "`contain` (default): the product contains all of A..B and \
+                     a primer may begin outside it -- cloning an ORF. \
+                     `within`: both primers lie inside A..B -- a qPCR amplicon \
+                     inside a gene.",
+                ),
+                (
+                    "flank",
+                    "integer",
+                    "How far outside A..B a primer's outer end may sit, \
+                     `contain` only; default 200. Zero pins the outer ends to A \
+                     and B, which is what seamless cloning wants and is also \
+                     the setting most likely to return nothing: measured on 35 \
+                     plasmids, 12 designed and 23 refused.",
+                ),
+                (
+                    "product",
+                    "string",
+                    "Amplicon length as `MIN..MAX`; default 100..3000. The \
+                     AMPLICON's, so any 5' tails count toward it -- that is \
+                     the molecule that runs on the gel.",
+                ),
+                (
+                    "max_pairs",
+                    "integer",
+                    "How many pairs to report; default 5",
+                ),
+                (
+                    "add_5",
+                    "string",
+                    "Add this enzyme's site as a 5' tail on the forward primer",
+                ),
+                ("add_3", "string", "... and on the reverse primer"),
+                (
+                    "skip_specificity",
+                    "boolean",
+                    "Skip the off-target scan. The report says so when set: \
+                     this is the one thing the tool does that deferring \
+                     specificity to BLAST does not.",
+                ),
+            ],
+            &["path", "region"],
+        ),
+        tool(
+            "verify_clone",
+            "Did the clone work? Aligns Sanger reads to a reference and \
+             reports, per read, which strand it is on, what span of the \
+             reference it covers, its identity, every base that differs with \
+             the basecaller's Phred score -- and, where the reference \
+             annotates a CDS, what each difference does to the protein, naming \
+             the gene. A read crossing the origin of a circular reference is \
+             ordinary on a plasmid and is placed, not refused. Two asymmetries \
+             are deliberate and are what make the verdict trustworthy: a read \
+             that could not be placed is reported as placing nothing rather \
+             than as a difference, since no bases were compared for it; and a \
+             position carrying NO quality value counts against the read being \
+             clean, because a file with no scores gives no grounds to dismiss a \
+             difference. Reads .ab1 chromatograms, or bases given directly.",
+            vec![
+                (
+                    "reference",
+                    "string",
+                    "Path to the reference file. Its CDS annotations are what \
+                     turn `1432 C>T` into an answer about a protein, so a file \
+                     carrying them says more than bare bases.",
+                ),
+                (
+                    "reads",
+                    "string",
+                    "Comma-separated paths to .ab1 chromatograms",
+                ),
+                (
+                    "read_sequence",
+                    "string",
+                    "Comma-separated bases to compare instead of a file. These \
+                     carry no quality values, so every difference comes back \
+                     undismissible.",
+                ),
+                (
+                    "min_quality",
+                    "integer",
+                    "Phred at or above which to believe a difference; default 20",
+                ),
+                (
+                    "table",
+                    "integer",
+                    "NCBI transl_table for features that name none; default 11",
+                ),
+                (
+                    "all",
+                    "boolean",
+                    "List the differences below the quality threshold too. \
+                     Both counts are reported either way, so the default hides \
+                     nothing.",
+                ),
+            ],
+            &["reference"],
+        ),
+        tool(
             "methods",
             "The methods paragraph for an operation, with its limits — generated \
              from the parameters the code actually uses.",
@@ -551,12 +676,20 @@ fn whole_arg(a: &Value, key: &str) -> Result<Option<i64>, String> {
 }
 
 /// Load record 1 of a file, together with what else the file held.
-fn load(path: &str) -> Result<(pl_core::Molecule, pl_fileio::LoadReport), String> {
-    // The read-only server's one filesystem door, and the path is untrusted: the
-    // assistant driving it can be steered by injected content. Refuse a
-    // non-regular file — a FIFO would hang, `/dev/zero` would read forever — and
-    // cap the bytes actually read (not a stat that a growing file outraces), the
-    // way `pl-scan` bounds the same risk.
+/// The read-only server's one filesystem door.
+///
+/// The path is untrusted: the assistant driving this server can be steered by
+/// injected content. Refuse a non-regular file — a FIFO would hang,
+/// `/dev/zero` would read forever — and cap the bytes actually read (not a stat
+/// that a growing file outraces), the way `pl-scan` bounds the same risk.
+///
+/// **One door, not one per format.** [`load`] holds the only path this had
+/// while every tool wanted a `Molecule`. `verify_clone` wants a chromatogram,
+/// which `pl_fileio` does not parse, and reading it with a plain
+/// `std::fs::read` would have been a second entrance with none of the checks
+/// above on it — the tool that reads the *least* structured input getting the
+/// *weakest* guard. Both callers come through here instead.
+fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
     const MAX_FILE: u64 = 512 * 1024 * 1024;
     let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
     if !meta.is_file() {
@@ -570,6 +703,11 @@ fn load(path: &str) -> Result<(pl_core::Molecule, pl_fileio::LoadReport), String
     if data.len() as u64 > MAX_FILE {
         return Err(format!("{path}: exceeds the {MAX_FILE}-byte size limit"));
     }
+    Ok(data)
+}
+
+fn load(path: &str) -> Result<(pl_core::Molecule, pl_fileio::LoadReport), String> {
+    let data = read_bytes(path)?;
     pl_fileio::load_with_report(&data)
         .map(|(m, _, r)| (m, r))
         .map_err(|e| format!("{path}: {e}"))
@@ -1559,6 +1697,320 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
             }
             text_result(lines.join("\n"))
         }
+        "design_primers" => {
+            let path = text_arg(a, "path")?;
+            let (m, report) = load(&path)?;
+            let text = text_arg(a, "region")?;
+            // Spelled exactly as `pl design --region` spells it. Two spellings
+            // of one coordinate pair is how a caller ends up unable to
+            // reproduce their own primer pair.
+            let (rs, re) = text
+                .split_once("..")
+                .ok_or_else(|| format!("region {text:?}: expected A..B"))?;
+            let parse = |s: &str| -> Result<u64, String> {
+                s.trim()
+                    .parse::<u64>()
+                    .map_err(|e| format!("region {text:?}: {e}"))
+            };
+            let region = pl_design::Region::new(parse(rs)?, parse(re)?);
+
+            let mut c = pl_design::Constraints::default();
+            match text_arg(a, "mode")?.as_str() {
+                "" | "contain" => {}
+                "within" => c.mode = pl_design::Mode::Within,
+                other => return Err(format!("mode {other:?}: expected contain or within")),
+            }
+            // Every numeric argument goes through `whole_arg`, which refuses a
+            // fraction and a magnitude past 2^53 rather than rounding — the
+            // reason is written at the helper. The bounds here are `pl
+            // design`'s own: `--max` is 1..200 there and a `max_pairs` of zero
+            // would report a successful design with no pairs in it.
+            if let Some(v) = whole_arg(a, "flank")? {
+                c.flank = u64::try_from(v).map_err(|_| format!("flank cannot be {v}"))?;
+            }
+            if let Some(v) = whole_arg(a, "max_pairs")? {
+                if !(1..=200).contains(&v) {
+                    return Err(format!("max_pairs must be 1 to 200, not {v}"));
+                }
+                c.max_pairs = v as usize;
+            }
+            let product = text_arg(a, "product")?;
+            if !product.is_empty() {
+                let (lo, hi) = product
+                    .split_once("..")
+                    .ok_or_else(|| format!("product {product:?}: expected MIN..MAX"))?;
+                let parse = |s: &str| -> Result<u64, String> {
+                    s.trim()
+                        .parse::<u64>()
+                        .map_err(|e| format!("product {product:?}: {e}"))
+                };
+                c.product_min = parse(lo)?;
+                c.product_max = parse(hi)?;
+                if c.product_min > c.product_max {
+                    return Err(format!(
+                        "product {product:?}: the minimum is above the maximum"
+                    ));
+                }
+            }
+            // Resolved before anything is designed, and named when the table
+            // does not hold it. An unresolved name that simply added no tail
+            // would report a plain pair as though the site were in it — the
+            // `digest` arm above records what that costs.
+            for (key, slot) in [("add_5", 0usize), ("add_3", 1usize)] {
+                let name = text_arg(a, key)?;
+                if name.is_empty() {
+                    continue;
+                }
+                let e = pl_enzymes::by_name(&name).ok_or_else(|| {
+                    format!(
+                        "{key} {name:?}: not in the shipped table of {} enzymes",
+                        pl_enzymes::ENZYMES.len()
+                    )
+                })?;
+                let spec = pl_design::params::Tailspec {
+                    enzyme: e,
+                    spacer: Vec::new(),
+                };
+                if slot == 0 {
+                    c.tail_five = Some(spec);
+                } else {
+                    c.tail_three = Some(spec);
+                }
+            }
+            if flag_arg(a, "skip_specificity")?.unwrap_or(false) {
+                c.specificity = false;
+            }
+
+            // `design_molecule` rather than `design`, because the two files
+            // that carry no bases — an annotation track, and a record that
+            // declares a length and ships none — are refused there in their own
+            // terms. `Report::text` is the renderer `pl design` prints, so the
+            // constraints, the Tm model, the attrition tally and every warning
+            // reach the caller as one block rather than being summarised here
+            // into a second, shorter, drifting account of the same run.
+            let r = pl_design::design_molecule(&m, region, &c).map_err(|e| e.to_string())?;
+            let mut lines = first_record_only(&report);
+            lines.push(r.text(&path));
+            text_result(lines.join("\n"))
+        }
+        "verify_clone" => {
+            let ref_path = text_arg(a, "reference")?;
+            if ref_path.is_empty() {
+                return Err("give a reference file".into());
+            }
+            let (ref_mol, ref_report) = load(&ref_path)?;
+            if ref_mol.seq.is_empty() {
+                return Err(format!("{ref_path}: no bases to compare against"));
+            }
+            let circular = ref_mol.topology.is_circular();
+
+            let mut p = pl_sanger::Params::default();
+            if let Some(v) = whole_arg(a, "min_quality")? {
+                p.min_quality =
+                    u8::try_from(v).map_err(|_| format!("min_quality must be 0 to 93, not {v}"))?;
+                if p.min_quality > 93 {
+                    return Err(format!("min_quality must be 0 to 93, not {v}"));
+                }
+            }
+            let id = whole_arg(a, "table")?.unwrap_or(11);
+            let Some(fallback) = u8::try_from(id).ok().and_then(pl_core::translate::table) else {
+                return Err(format!("no NCBI code {id}"));
+            };
+            let show_all = flag_arg(a, "all")?.unwrap_or(false);
+
+            // Reads: chromatograms on disk, bases given directly, or both.
+            // `quality_dropped` is carried per read because it is the only
+            // thing that distinguishes a damaged `.ab1` from a control that
+            // genuinely carries no scores — see `pl_sanger::quality_absence`.
+            struct Read {
+                name: String,
+                seq: Vec<u8>,
+                qual: Vec<u8>,
+                quality_dropped: bool,
+                /// Is there a file behind these bases at all?
+                ///
+                /// `quality_absence` names one, correctly, because both of the
+                /// cases it separates are properties of a file. Bases handed
+                /// over in the call are neither case: there is no `PCON2` to
+                /// be absent and none to have been lost, so printing "no
+                /// quality values in this file" about them names a file that
+                /// does not exist.
+                from_file: bool,
+            }
+            let mut reads: Vec<Read> = Vec::new();
+            for path in text_arg(a, "reads")?
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+            {
+                let data = read_bytes(path)?;
+                let t = pl_abif::parse(&data).map_err(|e| format!("{path}: {e}"))?;
+                reads.push(Read {
+                    name: path.to_string(),
+                    seq: t.sequence.clone(),
+                    qual: t.quality.clone(),
+                    quality_dropped: t.quality_was_dropped(),
+                    from_file: true,
+                });
+            }
+            for bases in text_arg(a, "read_sequence")?
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+            {
+                reads.push(Read {
+                    name: format!("<read_sequence {}nt>", bases.len()),
+                    seq: bases.as_bytes().to_vec(),
+                    qual: Vec::new(),
+                    // Bases given directly have no file behind them, so there
+                    // is nothing that could have been lost.
+                    quality_dropped: false,
+                    from_file: false,
+                });
+            }
+            if reads.is_empty() {
+                return Err("give `reads` (.ab1 paths) or `read_sequence` (bases)".into());
+            }
+
+            let mut lines = first_record_only(&ref_report);
+            lines.push(format!(
+                "reference {ref_path}, {} bp {}",
+                ref_mol.seq.len(),
+                if circular { "circular" } else { "linear" }
+            ));
+            // Counted apart, because a read that placed nothing is not a
+            // difference: `pl sanger` shared one accumulator between the two
+            // and reported a base difference for a read where zero bases were
+            // ever compared, which reads as a mutation in the clone.
+            let mut undismissible = 0usize;
+            let mut unplaced = 0usize;
+            for rd in &reads {
+                lines.push(String::new());
+                // `compare_reporting`, not `compare`: the latter collapses
+                // three answers into `None` and only two of them are about the
+                // read. `Unplaced::RefusedTooLarge` means the exhaustive
+                // fallback was DECLINED because the reference is too large for
+                // the traceback budget -- nothing was ruled out -- and
+                // printing that as "could not be placed" reports a search that
+                // did not happen as a clone that is wrong, in a reply whose
+                // whole purpose is to say whether it is. `Unplaced`'s own
+                // `Display` keeps the three apart, and is quoted rather than
+                // reworded here so this surface cannot drift from the crate
+                // that knows which case it hit.
+                let r = match pl_sanger::compare_reporting(
+                    &rd.seq,
+                    &rd.qual,
+                    &ref_mol.seq,
+                    circular,
+                    &p,
+                ) {
+                    Ok(r) => r,
+                    Err(why) => {
+                        lines.push(format!(
+                            "{}: {why}, so no bases of it were compared",
+                            rd.name
+                        ));
+                        unplaced += 1;
+                        continue;
+                    }
+                };
+                // Unknown counts with High: a read with no scores to weigh
+                // gives no grounds to dismiss anything.
+                undismissible +=
+                    r.count(pl_sanger::Confidence::High) + r.count(pl_sanger::Confidence::Unknown);
+                lines.push(format!(
+                    "{}  {} nt, {} strand, covers {}..{}{}  {:.2}% identity",
+                    rd.name,
+                    rd.seq.len(),
+                    if r.reversed { "reverse" } else { "forward" },
+                    r.covered.0,
+                    r.covered.1,
+                    if r.wrapped { " (crosses origin)" } else { "" },
+                    r.identity * 100.0
+                ));
+                lines.push(match r.reliable {
+                    Some((s, e)) => format!("  basecaller stands behind read bases {s}..{e}"),
+                    // Which of the two things emptiness means is decided by the
+                    // file, not by the emptiness.
+                    None if rd.qual.is_empty() && rd.from_file => {
+                        format!("  {}", pl_sanger::quality_absence(rd.quality_dropped))
+                    }
+                    None if rd.qual.is_empty() => {
+                        "  no quality values came with these bases, so no difference below can \
+                         be dismissed"
+                            .into()
+                    }
+                    None => "  no stretch of this read is reliable".into(),
+                });
+                for d in r
+                    .discrepancies
+                    .iter()
+                    .filter(|d| show_all || d.confidence != pl_sanger::Confidence::Low)
+                {
+                    lines.push(format!(
+                        "  {:>8}  ref {} -> read {}   {}{}",
+                        d.ref_pos,
+                        d.ref_base as char,
+                        d.read_base as char,
+                        match d.quality {
+                            Some(q) => format!("Q{q}"),
+                            None => "Q?".into(),
+                        },
+                        pl_sanger::confidence_note(d.confidence, rd.quality_dropped)
+                    ));
+                }
+                // What those bases do to the proteins, which is the question
+                // they are a proxy for. Runs are merged first, because a
+                // thirty-base deletion is one event; a run is then dropped on
+                // the same grounds the base list drops one, so the two cannot
+                // disagree about what is worth acting on.
+                let changes: Vec<pl_sanger::consequence::Change> =
+                    pl_sanger::consequence::merge(&r.discrepancies, ref_mol.seq.len() as u64)
+                        .into_iter()
+                        .filter(|c| show_all || c.confidence != pl_sanger::Confidence::Low)
+                        .collect();
+                for v in pl_sanger::consequence::effects(&ref_mol, &changes, fallback) {
+                    lines.push(format!("  -> {}: {}", v.cds, v.describe()));
+                }
+                if r.clean() {
+                    lines.push("  no difference worth acting on".into());
+                }
+                let low = r.count(pl_sanger::Confidence::Low);
+                if low > 0 && !show_all {
+                    lines.push(format!(
+                        "  {low} more below Q{} -- set `all` to list them",
+                        p.min_quality
+                    ));
+                }
+            }
+            lines.push(String::new());
+            if undismissible > 0 {
+                lines.push(format!(
+                    "{undismissible} difference(s) not dismissible at Q{} across {} read(s)",
+                    p.min_quality,
+                    reads.len() - unplaced
+                ));
+            }
+            if unplaced > 0 {
+                lines.push(format!(
+                    "{unplaced} read(s) produced no comparison on this reference -- the reason \
+                     is beside each, and `not aligned against all of it` means the search was \
+                     declined rather than failed, so nothing about {} was ruled out",
+                    if unplaced == 1 { "it" } else { "them" }
+                ));
+            }
+            // A reference with no CDS cannot answer the question the tool is a
+            // proxy for, and saying nothing about proteins would read as
+            // "the proteins are fine".
+            if !ref_mol.features.iter().any(|f| f.kind == "CDS") {
+                lines.push(
+                    "this reference annotates no CDS, so nothing here is a statement about a \
+                     protein"
+                        .into(),
+                );
+            }
+            text_result(lines.join("\n"))
+        }
         "methods" => match pl_doc::topic(&text_arg(a, "topic")?) {
             Some(t) => text_result(pl_doc::methods(t)),
             None => {
@@ -1666,6 +2118,523 @@ FEATURES             Location/Qualifiers
 ",
             seq.len()
         )
+    }
+
+    // --- design_primers -----------------------------------------------------
+
+    /// A coordinate past the end of the molecule is a refusal naming both
+    /// numbers, not a design that found nothing.
+    ///
+    /// The two answers lead somewhere opposite. "No pair under these
+    /// constraints" is a fact about the template and sends a caller to widen
+    /// `flank` or the product window; "that region is not on this molecule" is
+    /// a fact about the request, and no amount of loosening will help. An
+    /// assistant handed the first for the second reports the construct as
+    /// undesignable.
+    #[test]
+    fn a_region_off_the_end_of_the_template_is_refused_with_both_numbers() {
+        let path = fixture("d.gb", &mutable_record("testGene", ""));
+        let (text, is_error) = call_tool_full(
+            "design_primers",
+            vec![("path", s(path)), ("region", s("9000..9100"))],
+        );
+        assert!(
+            is_error,
+            "a region off the end came back as a result: {text}"
+        );
+        assert!(
+            text.contains("9000") && text.contains("267"),
+            "the refusal names neither the coordinate asked for nor the length \
+             available: {text}"
+        );
+    }
+
+    /// An enzyme name the shipped table does not hold is refused before
+    /// anything is designed.
+    ///
+    /// This is the `digest` arm's documented bug in a second place: there, a
+    /// name absent from the table matched nothing and the empty result was
+    /// reported as "no cuts" — a claim about the molecule manufactured out of a
+    /// gap in the database. Here the failure is worse, because the report is
+    /// *positive*: a silently-dropped `add_5` yields a perfectly good pair
+    /// described as though it carried the site, and the oligo gets ordered.
+    #[test]
+    fn an_enzyme_the_table_does_not_hold_is_refused_rather_than_leaving_the_tail_off() {
+        let path = fixture("d.gb", &mutable_record("testGene", ""));
+        let (text, is_error) = call_tool_full(
+            "design_primers",
+            vec![
+                ("path", s(path)),
+                ("region", s("121..147")),
+                ("add_5", s("NotAnEnzyme")),
+            ],
+        );
+        assert!(is_error, "an unknown enzyme designed a pair anyway: {text}");
+        assert!(
+            text.contains("NotAnEnzyme"),
+            "the refusal does not name what it refused: {text}"
+        );
+    }
+
+    /// Turning the off-target scan off is said out loud in the reply.
+    ///
+    /// It is the one thing this tool does that a designer deferring specificity
+    /// to BLAST cannot, so a report that quietly omitted it would be read as a
+    /// report that ran it. `pl_design::Report::text` prints `off-target scan:
+    /// NOT RUN`; this pins that the flag reaches it rather than being parsed
+    /// and dropped.
+    #[test]
+    fn a_design_that_skipped_the_off_target_scan_says_so() {
+        let path = fixture("d.gb", &mutable_record("testGene", ""));
+        let (text, is_error) = call_tool_full(
+            "design_primers",
+            vec![
+                ("path", s(path.clone())),
+                ("region", s("121..147")),
+                ("skip_specificity", Value::Bool(true)),
+            ],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            text.contains("off-target scan: NOT RUN"),
+            "the reply does not say the scan was skipped: {text}"
+        );
+        // And the control: left alone, the same call reports that it ran, so
+        // the sentence above is the flag's doing and not a constant.
+        let (ran, _) = call_tool_full(
+            "design_primers",
+            vec![("path", s(path)), ("region", s("121..147"))],
+        );
+        assert!(
+            !ran.contains("NOT RUN"),
+            "the scan is reported as skipped even when it was not: {ran}"
+        );
+    }
+
+    /// `max_pairs` of zero is refused rather than reported as a design with no
+    /// pairs in it.
+    ///
+    /// Zero survives every type check — it is a perfectly good `usize` — and
+    /// `pl design` bounds its own `--max` at 1..200 for this reason. Without
+    /// the bound the reply is a successful design whose pair list is empty,
+    /// which is byte-indistinguishable from a template that cannot be designed
+    /// against.
+    #[test]
+    fn max_pairs_of_zero_is_refused_rather_than_designing_nothing() {
+        let path = fixture("d.gb", &mutable_record("testGene", ""));
+        let (text, is_error) = call_tool_full(
+            "design_primers",
+            vec![
+                ("path", s(path)),
+                ("region", s("121..147")),
+                ("max_pairs", Value::Number(0.0)),
+            ],
+        );
+        assert!(is_error, "max_pairs 0 was accepted: {text}");
+        assert!(text.contains("max_pairs"), "{text}");
+    }
+
+    // --- verify_clone -------------------------------------------------------
+
+    /// Deterministic, unrepetitive bases, for a reference too large for the
+    /// exhaustive alignment fallback.
+    ///
+    /// A `repeat()` of any short motif will not do: every 12-mer in it occurs
+    /// once per copy, the seeds cannot agree on a diagonal, and even a read
+    /// lifted verbatim out of such a reference reaches the fallback. That made
+    /// the first version of the test below assert about a "placed" read that
+    /// was never placed. xorshift64 so the bases are fixed for every run and
+    /// every platform.
+    fn unrepetitive_bases(n: usize) -> String {
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                "ACGT".as_bytes()[(x >> 33) as usize % 4] as char
+            })
+            .collect()
+    }
+
+    /// The smallest `.ab1` `pl_abif::parse` accepts: base calls, and qualities
+    /// when there are any.
+    ///
+    /// **Deliberately not a copy of `pl_abif`'s own fixture builder.** That one
+    /// is `#[cfg(test)]` inside its crate, so `bins/pl-gui/src/reads.rs` had to
+    /// copy it whole -- traces, peak locations, channel order, a Gaussian
+    /// generator -- to draw a chromatogram. This surface draws nothing: it
+    /// reads `Trace::sequence`, `Trace::quality` and
+    /// `Trace::quality_was_dropped()` and nothing else, so a third copy of 90
+    /// lines of peak synthesis would be 90 lines nothing here can exercise.
+    /// `PBAS2` is the only tag `parse` requires -- `PCON2` is optional by
+    /// design, which is the case the `quality` argument covers.
+    fn minimal_ab1(calls: &[u8], quality: Option<&[u8]>) -> Vec<u8> {
+        let mut entries: Vec<(&[u8; 4], i32, &[u8])> = vec![(b"PBAS", 2, calls)];
+        if let Some(q) = quality {
+            entries.push((b"PCON", 2, q));
+        }
+        const HEADER: usize = 128;
+        let heap_off = HEADER + entries.len() * 28;
+        let (mut dir, mut heap) = (Vec::new(), Vec::new());
+        for (name, num, payload) in &entries {
+            dir.extend_from_slice(*name);
+            dir.extend_from_slice(&num.to_be_bytes());
+            dir.extend_from_slice(&2i16.to_be_bytes()); // etype: char
+            dir.extend_from_slice(&1i16.to_be_bytes()); // esize
+            dir.extend_from_slice(&(payload.len() as i32).to_be_bytes());
+            dir.extend_from_slice(&(payload.len() as i32).to_be_bytes());
+            if payload.len() <= 4 {
+                let mut inline = [0u8; 4];
+                inline[..payload.len()].copy_from_slice(payload);
+                dir.extend_from_slice(&inline);
+            } else {
+                dir.extend_from_slice(&((heap_off + heap.len()) as i32).to_be_bytes());
+                heap.extend_from_slice(payload);
+            }
+            dir.extend_from_slice(&0i32.to_be_bytes()); // data handle
+        }
+        let mut out = vec![0u8; HEADER];
+        out[..4].copy_from_slice(b"ABIF");
+        out[4..6].copy_from_slice(&101u16.to_be_bytes());
+        out[6..10].copy_from_slice(b"tdir");
+        out[10..14].copy_from_slice(&1i32.to_be_bytes());
+        out[14..16].copy_from_slice(&1023i16.to_be_bytes());
+        out[16..18].copy_from_slice(&28i16.to_be_bytes());
+        out[18..22].copy_from_slice(&(entries.len() as i32).to_be_bytes());
+        out[22..26].copy_from_slice(&((entries.len() * 28) as i32).to_be_bytes());
+        out[26..30].copy_from_slice(&(HEADER as i32).to_be_bytes());
+        out.extend_from_slice(&dir);
+        out.extend_from_slice(&heap);
+        out
+    }
+
+    /// Write bytes to a fixture path, for the formats `fixture` cannot take as
+    /// a `&str`.
+    fn binary_fixture(name: &str, bytes: &[u8]) -> String {
+        let path = fixture(name, "");
+        std::fs::write(&path, bytes).expect("a fixture");
+        path
+    }
+
+    /// The `.ab1` path works, and a chromatogram's Phred scores reach the
+    /// verdict.
+    ///
+    /// `read_sequence` is the convenient input and `reads` is the real one: a
+    /// user has chromatograms, not strings. Everything that distinguishes the
+    /// two -- the qualities, and therefore whether a difference can be
+    /// dismissed at all -- only exists on this branch, so a suite that covered
+    /// only `read_sequence` would have tested `verify_clone` without ever
+    /// reading a quality value.
+    ///
+    /// The two reads differ from the reference at the same base and differ only
+    /// in what the basecaller thought of it: at Q40 the difference is worth
+    /// acting on, at Q2 it is as likely to be the read as the clone. One tool,
+    /// two verdicts, from the scores alone.
+    #[test]
+    fn a_chromatograms_quality_scores_decide_whether_a_difference_counts() {
+        let reference = fixture("v.gb", &mutable_record("testGene", ""));
+        // The CDS with its fourth codon's first base changed: TTT -> GTT.
+        let calls = b"ATGAAAGGGGTTCCCGAATGCGATTAA";
+
+        let confident = binary_fixture("good.ab1", &minimal_ab1(calls, Some(&[40u8; 27])));
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![("reference", s(reference.clone())), ("reads", s(confident))],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            text.contains("Q40"),
+            "the chromatogram's quality scores never reached the reply: {text}"
+        );
+        assert!(
+            text.contains("difference(s) not dismissible"),
+            "a Q40 difference was dismissed: {text}"
+        );
+        assert!(
+            text.contains("testGene"),
+            "the protein consequence is missing from the .ab1 path: {text}"
+        );
+
+        let doubtful = binary_fixture("poor.ab1", &minimal_ab1(calls, Some(&[2u8; 27])));
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![("reference", s(reference)), ("reads", s(doubtful))],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            text.contains("no difference worth acting on"),
+            "a Q2 difference was treated as real: {text}"
+        );
+        assert!(
+            text.contains("more below Q20"),
+            "the reply hides the difference instead of counting it: {text}"
+        );
+    }
+
+    /// An `.ab1` whose quality values could not be read says so, rather than
+    /// saying the file never had any.
+    ///
+    /// `pl_abif` separates the two on purpose and `pl_sanger::quality_absence`
+    /// holds the two sentences. This pins that `verify_clone` carries the flag
+    /// through from the trace instead of deciding from emptiness -- the defect
+    /// both CLI read verbs had, where a damaged chromatogram printed output
+    /// byte-identical to a control that genuinely carries no scores.
+    #[test]
+    fn a_chromatogram_whose_scores_could_not_be_read_is_not_called_unscored() {
+        let reference = fixture("v.gb", &mutable_record("testGene", ""));
+        let calls = b"ATGAAAGGGTTTCCCGAATGCGATTAA";
+
+        // No `PCON2` at all: the facility sent no scores.
+        let none = binary_fixture("none.ab1", &minimal_ab1(calls, None));
+        let (text, _) = call_tool_full(
+            "verify_clone",
+            vec![("reference", s(reference.clone())), ("reads", s(none))],
+        );
+        assert!(
+            text.contains("no quality values in this file"),
+            "a file that genuinely has no scores is described some other way: {text}"
+        );
+
+        // `PCON2` in the directory with its payload past the end of the file:
+        // the scores exist and were lost. Truncating after the header's own
+        // declared directory leaves the record readable and its data not.
+        let mut damaged = minimal_ab1(calls, Some(&[30u8; 27]));
+        damaged.truncate(128 + 2 * 28 + 27);
+        let dropped = binary_fixture("damaged.ab1", &damaged);
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![("reference", s(reference)), ("reads", s(dropped))],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            !text.contains("no quality values in this file"),
+            "a damaged file is reported as one that never had scores: {text}"
+        );
+        assert!(
+            text.contains("could not be read"),
+            "the reply does not say the scores were lost rather than absent: {text}"
+        );
+    }
+
+    /// A search the aligner DECLINED is not reported as a clone that is wrong.
+    ///
+    /// [`pl_sanger::compare`] collapses three outcomes into `None` and only two
+    /// of them are about the read. `Unplaced::RefusedTooLarge` means the
+    /// seeds disagreed and the reference is too large for the exhaustive
+    /// fallback inside the traceback budget: **nothing was ruled out, the
+    /// search was declined.** This tool answers "did my clone work?", so
+    /// spelling that like `NotFound` tells a user their construct is wrong on
+    /// the strength of a comparison that never ran. `bins/pl-gui/src/reads.rs`
+    /// carries the same rule in as many words -- "'we did not look' and 'we
+    /// looked and found nothing' are different answers and only one of them is
+    /// about the read".
+    ///
+    /// The fixture is sized from the budget rather than guessed: 512 MiB at
+    /// three bytes a cell buys a 1 kb read against about 175 kb of reference,
+    /// so 1 kb against 400 kb is over it by a factor that no rounding in
+    /// `traceback_bytes` can rescue.
+    ///
+    /// PROVEN TO FAIL: with `pl_sanger::compare` in place of
+    /// `compare_reporting`, as first written, this reported
+    ///
+    /// ```text
+    /// <read_sequence 1000nt>: could not be placed on this reference, so no bases were compared for it
+    /// ```
+    ///
+    /// and the assertion fired with `a declined search is reported as a read
+    /// that does not match`.
+    #[test]
+    fn a_declined_search_is_not_reported_as_a_clone_that_does_not_match() {
+        // A reference far past what the fallback will allocate for, and a read
+        // that shares no 12-mer with it so the seeds cannot agree either.
+        let reference = unrepetitive_bases(400_000);
+        let path = fixture("v-big.fa", &format!(">big\n{reference}\n"));
+        let read = "CCCGGG".repeat(167);
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![("reference", s(path)), ("read_sequence", s(read))],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            !text.contains("could not be placed"),
+            "a declined search is reported as a read that does not match: {text}"
+        );
+        assert!(
+            text.contains("not aligned against all of it"),
+            "the reply does not say the search was declined rather than failed: {text}"
+        );
+        // And either way it contributes no differences, because no bases of it
+        // were compared.
+        assert!(
+            !text.contains("difference(s) not dismissible"),
+            "a read nothing was compared for was counted as a difference: {text}"
+        );
+    }
+
+    /// A read that genuinely does not match contributes no differences.
+    ///
+    /// `pl sanger` shared one accumulator between the unplaced reads and the
+    /// discrepancies, and printed "no difference worth acting on" for a clean
+    /// read followed by "1 difference(s) not dismissible at Q20 across 2
+    /// read(s)" -- which reads as a mutation in the clone, in a reply whose
+    /// whole purpose is to answer whether there is one. Zero bases were ever
+    /// compared for the read that produced that count.
+    #[test]
+    fn a_read_that_places_nothing_is_not_counted_among_the_differences() {
+        let reference = unrepetitive_bases(400_000);
+        let path = fixture("v-big.fa", &format!(">big\n{reference}\n"));
+        // One read lifted straight out of the reference -- unique by
+        // construction, so its seeds agree and it is placed without the
+        // fallback -- and one the aligner will not place at all.
+        let exact = reference[1_000..1_900].to_string();
+        let foreign = "CCCGGG".repeat(167);
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![
+                ("reference", s(path)),
+                ("read_sequence", s(format!("{exact},{foreign}"))),
+            ],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            text.contains("no bases of it were compared"),
+            "the read that placed nothing is not reported as placing nothing: {text}"
+        );
+        assert!(
+            !text.contains("difference(s) not dismissible"),
+            "a read where no bases were compared was counted as a difference: {text}"
+        );
+        assert!(
+            text.contains("1 read(s) produced no comparison"),
+            "the reply does not account for the read it skipped: {text}"
+        );
+    }
+
+    /// A difference with no quality value behind it is not dismissed, and the
+    /// read carrying it is not called clean.
+    ///
+    /// The asymmetry is the point: [`pl_sanger::Report::clean`] treats
+    /// `Unknown` as counting against being clean, because a file with no scores
+    /// gives no grounds to dismiss anything. Printing "no difference worth
+    /// acting on" directly above a difference is the failure this prevents.
+    ///
+    /// PROVEN TO FAIL: with the difference list filtered to
+    /// `d.confidence == Confidence::High`, which drops the unscored difference
+    /// from the reply, this reports
+    ///
+    /// ```text
+    /// the difference is not listed at all: reference /tmp/.../v.gb, 267 bp circular
+    /// ```
+    ///
+    /// An earlier version asserted only `text.contains("no quality")` and
+    /// stayed GREEN under that same break, because the per-read header one line
+    /// above says "no quality values came with these bases" -- the assertion
+    /// was satisfied by a sentence about the file and not by the row it was
+    /// written to check. The lookup below is anchored on the row itself.
+    #[test]
+    fn a_difference_with_no_quality_behind_it_is_not_dismissed() {
+        let path = fixture("v.gb", &mutable_record("testGene", ""));
+        // The CDS with its fourth codon's first base changed: TTT -> GTT.
+        let read = "ATGAAAGGGGTTCCCGAATGCGATTAA";
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![("reference", s(path)), ("read_sequence", s(read))],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            !text.contains("no difference worth acting on"),
+            "a read with an unscored difference was called clean: {text}"
+        );
+        let row = text
+            .lines()
+            .find(|l| l.contains("ref T -> read G"))
+            .unwrap_or_else(|| panic!("the difference is not listed at all: {text}"));
+        assert!(
+            row.contains("Q?") && row.trim_end().ends_with("no quality"),
+            "the difference row does not say it carries no score: {row:?}"
+        );
+        assert!(
+            text.contains("difference(s) not dismissible"),
+            "an unscored difference was dropped from the count: {text}"
+        );
+    }
+
+    /// A difference inside an annotated gene is reported as what it does to the
+    /// protein, named.
+    ///
+    /// Bases are a proxy for the question actually being asked. `1432 C>T`
+    /// needs the CDS to become an answer, which is why this tool keeps the
+    /// reference *molecule* and not just its bases.
+    #[test]
+    fn a_difference_inside_a_gene_is_named_as_a_protein_change() {
+        let path = fixture("v.gb", &mutable_record("testGene", ""));
+        let read = "ATGAAAGGGGTTCCCGAATGCGATTAA";
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![("reference", s(path)), ("read_sequence", s(read))],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            text.contains("testGene"),
+            "the gene the change falls in is not named: {text}"
+        );
+    }
+
+    /// A reference with no CDS says so, rather than saying nothing about
+    /// proteins and letting silence read as reassurance.
+    ///
+    /// Every other read in this tool's reply that has a protein consequence
+    /// prints one. A reference that *cannot* have one therefore produces output
+    /// shaped exactly like a clone whose proteins are all intact.
+    #[test]
+    fn a_reference_with_no_cds_says_so_rather_than_implying_the_protein_survived() {
+        let path = fixture("v.fa", &format!(">bare\n{SIXTY}\n"));
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![("reference", s(path)), ("read_sequence", s(SIXTY))],
+        );
+        assert!(!is_error, "{text}");
+        assert!(
+            text.contains("annotates no CDS"),
+            "a reference with no gene in it says nothing about genes: {text}"
+        );
+    }
+
+    /// A multi-record reference carries the record note, and carries it *above*
+    /// the verdict.
+    ///
+    /// [`first_record_only`] exists because `load` returns record 1 and every
+    /// tool then answers about it as though it were the file. This is the sharp
+    /// case for that: "the clone is right" is a claim whose scope has to travel
+    /// with it, and a reader who takes it as a claim about the file they named
+    /// has been told their construct is correct against a reference they did
+    /// not choose.
+    #[test]
+    fn a_multi_record_reference_says_so_before_it_says_anything_about_the_clone() {
+        let a = format!("ATGAAAGGGTTTCCCGAATGCGATTAA{}", "A".repeat(40));
+        let path = fixture(
+            "v-multi.fa",
+            &format!(">recA\n{a}\n>recB\n{}\n", "ACGT".repeat(20)),
+        );
+        let (text, is_error) = call_tool_full(
+            "verify_clone",
+            vec![
+                ("reference", s(path)),
+                ("read_sequence", s("ATGAAAGGGTTTCCCGAATGCGATTAA")),
+            ],
+        );
+        assert!(!is_error, "{text}");
+        let note = text
+            .find("this file holds 2 records")
+            .unwrap_or_else(|| panic!("no record note at all: {text}"));
+        let verdict = text
+            .find("reference ")
+            .unwrap_or_else(|| panic!("no reference line at all: {text}"));
+        assert!(
+            note < verdict,
+            "the record note comes after the verdict it qualifies: {text}"
+        );
     }
 
     #[test]

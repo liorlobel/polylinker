@@ -91,6 +91,60 @@ pub enum Confidence {
     Unknown,
 }
 
+/// The one sentence a Polylinker surface may print about a read whose quality
+/// values are empty.
+///
+/// `pl_abif::Trace::quality` comes back empty for two different reasons, and
+/// they are not interchangeable: the file genuinely carries no `PCON2`, or
+/// `PCON2` is in the directory and its payload lies outside the file. `pl-abif`
+/// built `Trace::quality_was_dropped` specifically to separate them, and says
+/// so where a caller will read it: "announcing 'no quality values in this
+/// file' about a file that has them is simply false."
+///
+/// Both CLI arms formed that sentence from emptiness alone, so a damaged
+/// `.ab1` printed output byte-identical to a control whose `PCON2` is genuinely
+/// absent -- and the two lead somewhere different. "The facility sent no
+/// quality scores" is ordinary, believable and nothing to act on; "this file is
+/// damaged" is the remedy the software already knew about and was hiding. The
+/// Sanger side then reports every difference at [`Confidence::Unknown`], which
+/// errs conservative, so nothing here produces a wrong base -- it produces a
+/// user who re-sequences nothing because they were told the read is simply
+/// unscored.
+///
+/// # Why it lives in this crate
+///
+/// It was `bins/pl/src/main.rs`'s, and `bins/pl-gui/src/reads.rs` kept the
+/// wording in step by hand. A third surface -- `pl-mcp`'s `verify_clone` --
+/// is a third place for the two to drift apart, and the drift is invisible
+/// because each sentence still reads correctly and is no longer the same
+/// sentence. `pl_design::design_molecule` records the same decision for its
+/// own two sentences: the prose belongs with the measurement, not in each
+/// surface that prints it.
+pub fn quality_absence(dropped: bool) -> &'static str {
+    if dropped {
+        "the quality values in this file could not be read"
+    } else {
+        "no quality values in this file"
+    }
+}
+
+/// The trailing note on one line of a difference list.
+///
+/// [`Confidence::Unknown`] means this position carried no Phred score, which is
+/// the same fork [`quality_absence`] documents one line at a time: with a
+/// dropped `PCON2` the score exists and was lost, so "no quality" is as false
+/// here as it is in the header, and a reader scanning a column of `Q?  no
+/// quality` would carry the wrong conclusion away even after the header told
+/// them the truth.
+pub fn confidence_note(c: Confidence, dropped: bool) -> &'static str {
+    match c {
+        Confidence::High => "",
+        Confidence::Low => "  low confidence",
+        Confidence::Unknown if dropped => "  quality unreadable",
+        Confidence::Unknown => "  no quality",
+    }
+}
+
 /// One place where the read and the reference disagree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discrepancy {
