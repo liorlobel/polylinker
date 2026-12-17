@@ -25,6 +25,8 @@ which.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-17
+
 ### Added
 
 - **The MCP server designs primers and verifies clones.** `design_primers`
@@ -4392,7 +4394,8 @@ First public release.
 - **No manifest signature.** `SHA256SUMS.txt` shipped unsigned, so the release
   page proved integrity and not origin. Added in 0.1.2.
 
-[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.17.0
 [0.16.1]: https://github.com/liorlobel/polylinker/releases/tag/v0.16.1
 [0.16.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.16.0
 [0.15.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.15.0
