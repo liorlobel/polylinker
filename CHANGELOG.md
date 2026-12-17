@@ -25,6 +25,22 @@ which.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-17
+
+One question, asked the way a bench asks it: *I want alanine at residue 44 —
+what do I change?* Every piece of the answer was already in this tree and the
+answer was not computed. `pl mutate` now reports the codon changes that deliver
+a residue, ranked by least damage to the protein and then by fewest bases, each
+one's effect *measured* by applying the edit and re-translating rather than
+predicted from a table; codon preference comes from the CDSs annotated in the
+file in front of you, so the recommendation suits the construct's own host. And
+because a clone still has to be found, it looks for a silent companion change
+that puts a restriction site beside the edit, so the screen can be a gel instead
+of a sequencing run. It is a verb, a panel in the editor and an MCP tool.
+Reading a residue number meant reading `/codon_start`, which three places in
+this tree were not: a codon table, an initiation-context report and the GUI all
+assumed every CDS begins in frame 0.
+
 ### Added
 
 - **`pl mutate` — how to make a protein change.** Give it a residue and the
@@ -75,6 +91,12 @@ which.
   recomputes that sentence too.
 
 ## [0.14.0] - 2026-12-17
+
+**Never tagged.** These changes reached `main` on 2026-12-17 and went out to
+readers in 0.15.0 above, the same day. No `v0.14.0` release was cut, so this
+version is a number in this file and in no download; the link at the foot of
+this file is its commit range rather than a release page, because that page does
+not exist and is not going to.
 
 Two questions this tree could compute the inputs to and never answered. *What
 changed between my clone and the reference* now comes back as one finding per
@@ -4221,8 +4243,9 @@ First public release.
 - **No manifest signature.** `SHA256SUMS.txt` shipped unsigned, so the release
   page proved integrity and not origin. Added in 0.1.2.
 
-[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.14.0...HEAD
-[0.14.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.14.0
+[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.15.0
+[0.14.0]: https://github.com/liorlobel/polylinker/compare/v0.13.7...eb27116fd2719afd829538c7a95de8459c9f629d
 [0.13.7]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.7
 [0.13.6]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.6
 [0.13.5]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.5
