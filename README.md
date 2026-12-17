@@ -8,8 +8,8 @@ sends a sequence anywhere.
 
 > **Status: pre-release.** The desktop app, the `pl` command line, the browser
 > build, Python bindings and an MCP server all work today, across 22 workspace
-> crates and 182,600 lines of Rust, 103,986 of it dependency-free (151 `.rs`
-> files under `crates/` and `bins/`), with 2,159 `#[test]` functions and a
+> crates and 183,868 lines of Rust, 105,254 of it dependency-free (153 `.rs`
+> files under `crates/` and `bins/`), with 2,189 `#[test]` functions and a
 > 77-step gate (`Step` invocations in `tools/ci.ps1`) that cross-checks the
 > answers against Biopython, pydna, SciPy and the SEGUID reference
 > implementation. Counted 2026-08-10, and recounted on every test run since:
@@ -366,6 +366,8 @@ pl seqstat plasmid.gb                    # bases, GC, GC3, and GC skew with --wi
 pl seqstat --protein --seq MKVLATGIVSRW  # mass, pI, A280, GRAVY, instability
 pl seqstat plasmid.gb --codon --table 1  # codon counts, per-thousand, RSCU
 pl seqstat plasmid.gb --repeats          # what will be hard to synthesise or keep
+pl seqstat plasmid.gb --cpg              # CpG content, and islands if they mean anything
+pl seqstat plasmid.gb --terminators      # where transcription may stop
 ```
 
 The protein numbers are the ones a cloner needs *after* deciding a reading is

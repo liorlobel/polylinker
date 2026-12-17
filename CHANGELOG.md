@@ -142,6 +142,62 @@ which.
   are PvuII and SacII, and Biopython finds exactly one site for each in that
   insert.
 
+- **CpG content and islands** (`pl seqstat --cpg`). CpG count, the
+  observed/expected ratio with the denominator it was computed from, and
+  islands by the Gardiner-Garden & Frommer criteria. `pl_core::Methylation`
+  already carried a `cpg` flag, and its own comment records that **26 of the
+  34 (enzyme, methylase) pairs** that block cleavage here are CpG — so the
+  tree already knew CpG decides whether a digest works, and could not say
+  where a single one was.
+
+  **Two caveats are printed, not buried**, because without them the numbers
+  mislead:
+
+  - *An island call only means something in CpG-depleted DNA.* The criteria
+    exist for vertebrate genomic DNA, eroded to about a fifth of expectation
+    by methylation. Unbiased sequence sits at 1.0 — measured, 0.989/1.031/1.009
+    for 20 kb of random DNA at 40/50/60% GC — so on a synthetic construct,
+    which is most of what this program opens, anything at 50% GC clears both
+    thresholds for no reason at all. `pl seqstat --cpg` says so whenever the
+    ratio is near 1, and `Cpg::looks_depleted` is how a caller tells the two
+    situations apart.
+  - *Island edges have window resolution.* They are where qualifying windows
+    start and stop, so they are accurate to about `min_len`, not to the base.
+    A consequence nobody expects: **stricter criteria can report a larger
+    region**, because raising the minimum length also widens the window. With
+    Takai & Jones, 100 A + 300 bases of CG repeat + 100 A comes back as all
+    500 bases of island, poly-A included — the thresholds genuinely are met
+    over that window.
+
+- **Rho-independent terminators** (`pl seqstat --terminators`): a GC-rich
+  hairpin followed by a U-tail, which is how bacterial transcription stops.
+  Absent until now — all 55 occurrences of "terminator" in the tree were
+  record terminators or GenBank feature labels, never detection. It matters
+  because transcription that does not stop runs into whatever is downstream,
+  and a construct then expresses less than its promoter suggests while nothing
+  about the gene looks wrong.
+
+  **Stems are allowed mismatches, because real ones have them.** The first
+  version required perfect pairing and could not find the T7 terminator that
+  every pET vector carries: that sequence has no perfect stem of even four
+  base pairs anywhere in it. Its hairpin appears at two mismatches. A stem may
+  not *end* on a mismatch at either end — the outer tip because that is not
+  stem, the inner because a mismatch next to the loop is simply a larger loop,
+  and reporting it as stem finds the same hairpin twice.
+
+  Every stem length is scored rather than only the longest that pairs. Taking
+  the longest looks right and destroys what is being looked for: a terminator
+  is followed by a T-tail and often preceded by an A-rich run, A pairs with T,
+  so a greedy walk runs out of the stem and eats its own tail — and the
+  candidate is then discarded for having no tail. A real 5 bp stem followed by
+  TTTT was invisible for exactly this reason.
+
+  What is reported is geometry — stem, loop, mismatches, stem GC, tail T — and
+  a crude ranking built only from those. **No termination efficiency**, because
+  that depends on free energy and on the polymerase, and published predictors
+  disagree with each other and with experiment often enough that a percentage
+  would be an invention.
+
 ### Changed
 
 - **The File tab's GC row now says what it is over.** It read `50.4%` beside a

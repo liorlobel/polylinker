@@ -44,6 +44,7 @@ USAGE:
     pl seqstat <file>... [--protein]     composition, and what the CDSs weigh
                [--codon] [--repeats]     codon usage; repeats and homopolymers
                [--initiation]            what context each CDS starts in
+               [--cpg] [--terminators]   CpG islands; where transcription may stop
     pl gel     <file> --cut A --cut B    will the digest be readable?
     pl methods [topic]                   what to write in your methods section
     pl licences                          who the annotation data and fonts belong to
@@ -6106,6 +6107,8 @@ fn cmd_seqstat(args: &[String]) -> Result<(), String> {
             "codon",
             "repeats",
             "initiation",
+            "cpg",
+            "terminators",
             "json",
             "stdin-json",
             "circular",
@@ -6162,6 +6165,14 @@ fn cmd_seqstat(args: &[String]) -> Result<(), String> {
     // A sequence given straight on the command line.
     if let Some(seq) = a.get("seq") {
         let seq = seq.to_string();
+        if a.has("cpg") {
+            print_cpg("--seq", seq.as_bytes(), a.has("circular"));
+            return Ok(());
+        }
+        if a.has("terminators") {
+            print_terminators("--seq", seq.as_bytes());
+            return Ok(());
+        }
         if a.has("codon") {
             print_codon("--seq", seq.as_bytes(), code);
             return Ok(());
@@ -6196,7 +6207,11 @@ fn cmd_seqstat(args: &[String]) -> Result<(), String> {
         let seq = &mol.seq[..];
         let circular = a.has("circular") || mol.topology == pl_core::Topology::Circular;
 
-        if a.has("initiation") {
+        if a.has("cpg") {
+            print_cpg(&name, seq, circular);
+        } else if a.has("terminators") {
+            print_terminators(&name, seq);
+        } else if a.has("initiation") {
             print_initiation(&name, &mol);
         } else if a.has("codon") {
             print_codon_of_molecule(&name, &mol, code);
@@ -6395,6 +6410,130 @@ fn print_codon_of_molecule(label: &str, mol: &pl_core::Molecule, code: pl_core::
         pl_seqstat::codon::CodonUsage::of_parts(&parts, code),
         code,
     );
+}
+
+/// CpG content and islands, for a person.
+fn print_cpg(label: &str, seq: &[u8], circular: bool) {
+    use pl_seqstat::cpg::{islands, Cpg, Criteria};
+    let c = Cpg::of(seq, circular);
+    println!("{label}");
+    println!("  {:>14}  {}", "CpG sites", c.cpg);
+    println!(
+        "  {:>14}  C {}, G {}, over {} base(s)",
+        "composition", c.c, c.g, c.over
+    );
+    match c.obs_exp {
+        // The ratio and its denominator together: `0.21` means nothing
+        // without knowing it is CpG x N / (C x G).
+        Some(r) => println!(
+            "  {:>14}  {r:.3}   (CpG x N / (C x G); below ~0.6 is depleted)",
+            "obs/exp"
+        ),
+        None => println!(
+            "  {:>14}  not defined -- no C or no G, so the expectation is zero",
+            "obs/exp"
+        ),
+    }
+
+    // THE CAVEAT THAT DECIDES WHETHER THE ISLAND CALL MEANS ANYTHING.
+    //
+    // The criteria below exist for vertebrate genomic DNA, which is
+    // CpG-depleted to about a fifth of expectation. Unbiased sequence sits at
+    // 1.0 -- measured, 0.989/1.031/1.009 for 20 kb of random DNA at 40/50/60%
+    // GC -- so on a synthetic construct, which is most of what this program
+    // opens, anything at or above 50% GC clears both thresholds for no reason
+    // at all. Printing islands without saying this invites reading a property
+    // of the thresholds as a property of the plasmid.
+    if c.looks_depleted() == Some(false) {
+        println!();
+        println!("  This sequence is NOT CpG-depleted, so the island criteria below say");
+        println!("  little about it. They were written for genomic DNA, where CpG has");
+        println!("  eroded to about 0.2; unbiased sequence sits at 1.0 and clears them");
+        println!("  anywhere the GC is high enough.");
+    }
+
+    let crit = Criteria::default();
+    let found = islands(seq, &crit, 10, circular);
+    println!();
+    if found.is_empty() {
+        println!(
+            "  no CpG island (Gardiner-Garden & Frommer: >= {} bp, GC > {:.0}%, obs/exp > {})",
+            crit.min_len,
+            crit.min_gc * 100.0,
+            crit.min_obs_exp
+        );
+    } else {
+        println!(
+            "  {} CpG island(s), Gardiner-Garden & Frommer (>= {} bp, GC > {:.0}%, obs/exp > {}):",
+            found.len(),
+            crit.min_len,
+            crit.min_gc * 100.0,
+            crit.min_obs_exp
+        );
+        for i in found.iter().take(20) {
+            println!(
+                "    {:>9}..{:<9} {:>5} bp  GC {:5.1}%  obs/exp {:.2}  {} CpG",
+                i.start + 1,
+                i.end,
+                i.len(),
+                i.gc.percent(),
+                i.cpg.obs_exp.unwrap_or(0.0),
+                i.cpg.cpg
+            );
+        }
+        if found.len() > 20 {
+            println!("    ... and {} more", found.len() - 20);
+        }
+        // Said once, because a reader who compares these edges with a caller
+        // that trims flanks will otherwise think one of the two is broken.
+        println!(
+            "  (edges are window-resolution: an island is reported to about {} bp)",
+            crit.min_len
+        );
+    }
+    println!();
+}
+
+/// Candidate rho-independent terminators, for a person.
+fn print_terminators(label: &str, seq: &[u8]) {
+    use pl_seqstat::terminator::{find, Criteria, TAIL_WINDOW};
+    let c = Criteria::default();
+    let found = find(seq, &c);
+    println!("{label}");
+    if found.is_empty() {
+        println!(
+            "  no candidate on this strand (stem {}-{} bp, loop {}-{}, >= {} T in the {} after it)",
+            c.min_stem, c.max_stem, c.min_loop, c.max_loop, c.min_tail_t, TAIL_WINDOW
+        );
+        println!("  a terminator for a gene on the other strand is on the other strand.");
+        println!();
+        return;
+    }
+    println!("  {} candidate(s), strongest first:", found.len());
+    println!(
+        "  {:>9}  {:>5}  {:>5}  {:>3}  {:>6}  {:>6}",
+        "at", "stem", "loop", "mm", "stem GC", "tail T"
+    );
+    for t in found.iter().take(20) {
+        println!(
+            "  {:>9}  {:>5}  {:>5}  {:>3}  {:>5.0}%  {:>4}/{}",
+            t.start + 1,
+            t.stem,
+            t.loop_len,
+            t.stem_mismatch,
+            t.stem_gc_fraction() * 100.0,
+            t.tail_t,
+            TAIL_WINDOW
+        );
+    }
+    if found.len() > 20 {
+        println!("  ... and {} more", found.len() - 20);
+    }
+    // The one thing a reader must not take from this table.
+    println!();
+    println!("  These are shapes, not strengths: nothing here predicts how much");
+    println!("  transcription actually stops. Only this strand was searched.");
+    println!();
 }
 
 /// The codon-usage table, for a person.

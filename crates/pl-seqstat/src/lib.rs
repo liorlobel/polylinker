@@ -46,7 +46,9 @@
 
 pub mod codon;
 pub mod compose;
+pub mod cpg;
 pub mod initiation;
 pub mod protein;
 pub mod repeats;
 pub mod tables;
+pub mod terminator;
