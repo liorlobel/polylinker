@@ -8,7 +8,7 @@ sends a sequence anywhere.
 
 > **Status: pre-release.** The desktop app, the `pl` command line, the browser
 > build, Python bindings and an MCP server all work today, across 23 workspace
-> crates and 191,317 lines of Rust, 110,125 of it dependency-free (159 `.rs`
+> crates and 191,485 lines of Rust, 110,125 of it dependency-free (159 `.rs`
 > files under `crates/` and `bins/`), with 2,300 `#[test]` functions and a
 > 78-step gate (`Step` invocations in `tools/ci.ps1`) that cross-checks the
 > answers against Biopython, pydna, SciPy and the SEGUID reference
