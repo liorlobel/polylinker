@@ -25,6 +25,8 @@ which.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-17
+
 A pass over how the window reads rather than what it computes: nothing here
 changes a number the program reports. Three things kept recurring. A control
 could be split in half by a line wrap and nobody would know. A gesture could
@@ -4326,7 +4328,8 @@ First public release.
 - **No manifest signature.** `SHA256SUMS.txt` shipped unsigned, so the release
   page proved integrity and not origin. Added in 0.1.2.
 
-[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.16.0
 [0.15.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.15.0
 [0.14.0]: https://github.com/liorlobel/polylinker/compare/v0.13.7...eb27116fd2719afd829538c7a95de8459c9f629d
 [0.13.7]: https://github.com/liorlobel/polylinker/releases/tag/v0.13.7
