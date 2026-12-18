@@ -23,6 +23,62 @@ covers the release *manifest*, which is a different thing;
 [`docs/RELEASING.md`](docs/RELEASING.md) is precise about which guarantee is
 which.
 
+## [Unreleased]
+
+### Added
+
+- **A seventeenth MCP tool: `search_library`.** `pl find` over MCP, and the
+  first tool here that reads a folder rather than one file: which records in a
+  library carry this motif or this enzyme's site, or this name or annotation
+  text, or fall in this length or feature-count range — and with `absent`, which
+  records do *not* carry the site, which is the shape the question takes when you
+  are looking for a backbone still free of the enzyme you mean to cut with. Hit
+  counts are exact however few positions are listed, and a record that could not
+  be searched is reported as excluded rather than counted as a non-match, so "no
+  hits" means searched-and-absent.
+
+  **It writes nothing.** `pl find` saves the index it builds, because a CLI run
+  is a person asking for one; this server's documented promise is that it cannot
+  change a file, so the index is read when `pl index` has written one and never
+  written here. Measured both ways: with no index the cache directory is still
+  empty afterwards and the reply says every file was read; with one, the reply
+  says three rows came unchanged from it and no files were read. A new test,
+  `searching_a_library_never_saves_an_index`, reads the code rather than the tool
+  names — the companion to `no_tool_can_write_anything`, because the index writer
+  is the one writer within reach of this binary and copying `pl find`'s arm over
+  would have brought it along.
+
+  A query with no criteria is refused rather than answered. `pl find <dir>` with
+  none prints the whole library and says how many records matched, which at a
+  terminal reads as the inventory it is; across a tool boundary it reads as a
+  result, and an assistant that mis-spells an argument would report an entire
+  library as the answer to a search.
+
+- **`State::ALL` and `State::names()`** in `pl-index`. The eight states were
+  written out twice, once in a test and once by every caller that wanted to show
+  the choices, and `pl find --state nonsense` answered `not a known state`
+  without naming one of them. The error now lists them, generated from the one
+  list.
+
+### Fixed
+
+- **`plan_mutation` dropped the multi-record note on all ten of its refusal
+  paths.** A three-record file asked about a residue answered `no CDS feature, so
+  there is no protein to change` — a fact about record 1, stated about the file,
+  when record 2 may well annotate one. The third appearance of this shape, after
+  `sequence_statistics` and `design_primers` in 0.18.0. Fixed by wrapping the
+  arm's body rather than patching the ten sites, because patching sites fixes the
+  ten that exist and leaves the eleventh to be written without one.
+
+- **The guard meant to catch exactly that could not reach three tools.**
+  `a_file_holding_more_than_one_record_says_so_on_every_tool` looked for an
+  argument named `path`; `plan_mutation` calls its file `file`, and
+  `compare_molecules` and `verify_clone` call theirs `reference`. All three were
+  skipped in silence by a test whose name claims every tool. It now looks for all
+  three names and fails on any tool that reads a file under a fourth, and the
+  widening is what found the bug above. (`compare_molecules` and `verify_clone`
+  were already correct; nothing had been checking that they stayed so.)
+
 ## [0.18.0] - 2026-12-18
 
 ### Added

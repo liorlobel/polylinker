@@ -248,6 +248,10 @@ fn tool_list() -> Vec<Value> {
         .map(|l| l.name)
         .collect::<Vec<_>>()
         .join(", ");
+    // Third of the same kind. `State::ALL` is the one list; `pl find --state`
+    // builds its error from it as well, so a caller who guesses a name wrong is
+    // told the same set this schema offered.
+    let states = pl_index::State::names();
     vec![
         tool(
             "read_molecule",
@@ -694,6 +698,91 @@ fn tool_list() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            "search_library",
+            "Search a whole FOLDER of sequence files at once, where every other \
+             tool here reads one path. Every record in every file under it is \
+             matched against the criteria given: a sequence motif (IUPAC, both \
+             strands, and a site spanning the origin is found on a record that \
+             declares itself circular), an enzyme\'s site, a substring of the \
+             name, a substring of the feature and annotation text, topology, \
+             length, feature count. Set `absent` to invert the sequence \
+             criterion and ask the opposite question -- which records do NOT \
+             carry this site -- which is how a backbone still free of the \
+             enzyme you mean to cut with gets found. Hit counts are exact \
+             however few positions are listed, because `is this site unique \
+             across my library` is answered by the count. A record that could \
+             not be searched -- past the size cap, declaring a length and \
+             carrying no bases, unreadable -- is reported as excluded, never \
+             counted as a non-match, so `no hits` means searched-and-absent \
+             rather than not-looked-at. IT WRITES NOTHING: `pl index` saves an \
+             index and this will read one to go fast, but a folder without one \
+             is searched from memory and nothing is left behind.",
+            vec![
+                ("folder", "string", "Path to the folder to search"),
+                (
+                    "motif",
+                    "string",
+                    "A sequence every match must contain; IUPAC codes allowed",
+                ),
+                (
+                    "enzyme",
+                    "string",
+                    "An enzyme whose site every match must contain; the \
+                     alternative to `motif`, not a second criterion",
+                ),
+                (
+                    "name",
+                    "string",
+                    "Substring of the record name, case-insensitive",
+                ),
+                (
+                    "text",
+                    "string",
+                    "Substring of the feature names, kinds, qualifiers and \
+                     notes, case-insensitive",
+                ),
+                (
+                    "topology",
+                    "string",
+                    "`circular`, `linear` or `undeclared`; what the record \
+                     itself declares, never a guess",
+                ),
+                ("state", "string", states.as_str()),
+                (
+                    "min_length",
+                    "integer",
+                    "Shortest record to match, in bases",
+                ),
+                ("max_length", "integer", "Longest record to match, in bases"),
+                ("min_features", "integer", "Fewest annotated features"),
+                ("max_features", "integer", "Most annotated features"),
+                (
+                    "absent",
+                    "boolean",
+                    "Match the records WITHOUT the motif or enzyme site. \
+                     Needs one of them: it inverts the sequence criterion and \
+                     nothing else, and a record whose bases could not be read \
+                     is not evidence of absence, so it is excluded rather than \
+                     matched.",
+                ),
+                (
+                    "max_depth",
+                    "integer",
+                    "How many directory levels to walk; default 32, and 0 \
+                     reads only the files directly in the folder. A walk that \
+                     stopped at the bound names every directory it did not \
+                     enter.",
+                ),
+                (
+                    "limit",
+                    "integer",
+                    "How many matching records to list; default 20, and the \
+                     true total is stated either way",
+                ),
+            ],
+            &["folder"],
+        ),
+        tool(
             "methods",
             "The methods paragraph for an operation, with its limits — generated \
              from the parameters the code actually uses.",
@@ -866,6 +955,61 @@ fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
         return Err(format!("{path}: exceeds the {MAX_FILE}-byte size limit"));
     }
     Ok(data)
+}
+
+/// Wall-clock nanoseconds, for stamping an in-memory scan.
+///
+/// Zero on a clock that cannot be read, which is what the CLI does too. The
+/// stamp only ever decides how a *saved* index reports its own age, and this
+/// server never saves one, so a missing clock costs nothing here.
+fn now_ns() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+/// Every record under a folder, read without writing anything.
+///
+/// The second filesystem door, and the only one that opens on a *folder*
+/// rather than a file — so the "one door, not one per format" rule in
+/// [`read_bytes`] is about per-file reads, and this is the other kind. It is
+/// not the weaker entrance: the checks `read_bytes` performs by hand are the
+/// ones `pl-scan` already performs for the CLI, and more of them. Per-file
+/// byte cap, per-file base cap, a records-per-file cap, symlinks not followed
+/// so a link back to an ancestor cannot make the walk unbounded, and a depth
+/// bound that marks a truncated walk *incomplete* instead of letting it read
+/// as a finished one.
+///
+/// **It never calls `pl_scan::save`.** `pl find` saves the index it built,
+/// because a CLI run is a person asking for one; this server's documented
+/// promise is that it cannot change a file, and `no_tool_can_write_anything`
+/// enforces that promise by name. So the index is read and never written —
+/// which also means a load failure is not the error it is for `pl find`. That
+/// refuses a *newer* index because acting on one would overwrite work the
+/// running build cannot reproduce; there is no write here for that refusal to
+/// protect, so an index this build cannot read is simply not used and every
+/// file is read instead. The returned flag says which happened, because
+/// "1,098 rows reused" and "1,098 files read" cost very different amounts of
+/// time and the caller is entitled to know which it paid.
+fn scan_folder(
+    root: &std::path::Path,
+    max_depth: usize,
+) -> (pl_index::codec::Library, pl_scan::ScanReport, bool) {
+    let previous = pl_scan::cache_dir()
+        .ok()
+        .map(|d| pl_scan::index_path(&d, root))
+        .and_then(|path| pl_scan::load(&path).ok().flatten());
+    let used_index = previous.is_some();
+    let opts = pl_scan::ScanOptions {
+        walk: pl_scan::WalkOptions {
+            max_depth,
+            ..Default::default()
+        },
+        previous,
+    };
+    let (lib, report) = pl_scan::scan(root, now_ns(), &opts);
+    (lib, report, used_index)
 }
 
 fn load(path: &str) -> Result<(pl_core::Molecule, pl_fileio::LoadReport), String> {
@@ -1057,165 +1201,189 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
         }
         "plan_mutation" => {
             let (mol, report) = load(&text_arg(a, "file")?)?;
-            let residue = a
-                .get("residue")
-                .and_then(|v| v.as_f64())
-                .ok_or("residue: which residue of the protein, counting from 1")?;
-            if residue < 1.0 || residue.fract() != 0.0 {
-                return Err(format!("residue {residue}: a whole number from 1"));
-            }
-            let residue = residue as u64;
-            let table = a
-                .get("table")
-                .and_then(|v| v.as_f64())
-                .map(|v| v as u8)
-                .unwrap_or(11);
-            let fallback = pl_core::translate::table(table)
-                .ok_or_else(|| format!("table {table}: not an NCBI genetic code"))?;
-            let window = a
-                .get("window")
-                .and_then(|v| v.as_f64())
-                .map(|v| v as u64)
-                .unwrap_or(5);
-
-            let span = mol.span();
-            let coding: Vec<(&pl_core::Feature, pl_sanger::consequence::Cds)> = mol
-                .features
-                .iter()
-                .filter_map(|f| pl_sanger::consequence::cds_of(f, span).map(|c| (f, c)))
-                .collect();
-            if coding.is_empty() {
-                return Err("no CDS feature, so there is no protein to change".into());
-            }
-            let names = || {
-                coding
-                    .iter()
-                    .map(|(_, c)| c.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            // Never chosen silently among several: `residue 45` means a
-            // different thing in each gene, so a default would make the answer
-            // depend on which one the asker happened to have in mind.
-            let (feature, cds) = match a.get("cds").and_then(|v| v.as_str()) {
-                Some(want) => coding
-                    .iter()
-                    .find(|(_, c)| c.name.eq_ignore_ascii_case(want))
-                    .ok_or_else(|| format!("cds {want:?}: this file annotates {}", names()))?,
-                None if coding.len() == 1 => &coding[0],
-                None => {
-                    return Err(format!(
-                        "cds: this file annotates {} coding regions ({})",
-                        coding.len(),
-                        names()
-                    ))
+            // EVERY REFUSAL FROM HERE CARRIES THE RECORD COUNT. Ten of them
+            // leave this arm, the success path put the note on at the end, and
+            // so a three-record file asked about a residue answered `no CDS
+            // feature, so there is no protein to change` -- a fact about record
+            // 1 stated about the file, when record 2 may well annotate one. The
+            // same shape as the `design_primers` refusal and the
+            // `sequence_statistics` report, and the third time it has been
+            // found here.
+            //
+            // The BODY is wrapped rather than each of the ten sites patched,
+            // because patching sites fixes the ten that exist and leaves the
+            // eleventh to be written without one. Everything this closure
+            // returns as an error gets the note; nothing has to remember to add
+            // it.
+            let note = first_record_only(&report);
+            let answer = (|| -> Result<Value, String> {
+                let residue = a
+                    .get("residue")
+                    .and_then(|v| v.as_f64())
+                    .ok_or("residue: which residue of the protein, counting from 1")?;
+                if residue < 1.0 || residue.fract() != 0.0 {
+                    return Err(format!("residue {residue}: a whole number from 1"));
                 }
-            };
-            let code = pl_sanger::consequence::code_of(feature, fallback);
+                let residue = residue as u64;
+                let table = a
+                    .get("table")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as u8)
+                    .unwrap_or(11);
+                let fallback = pl_core::translate::table(table)
+                    .ok_or_else(|| format!("table {table}: not an NCBI genetic code"))?;
+                let window = a
+                    .get("window")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as u64)
+                    .unwrap_or(5);
 
-            let reading = pl_sanger::consequence::coding_sequence(cds, &mol.seq)
-                .map_err(|e| format!("{}: {e}", cds.name))?;
-            let protein = code.translate_cds(&reading);
-            let to = match a.get("to").and_then(|v| v.as_str()) {
-                Some(v) => {
-                    let b = v.as_bytes();
-                    if b.len() != 1 {
-                        return Err(format!("to {v:?}: one residue, as a single letter"));
-                    }
-                    b[0]
+                let span = mol.span();
+                let coding: Vec<(&pl_core::Feature, pl_sanger::consequence::Cds)> = mol
+                    .features
+                    .iter()
+                    .filter_map(|f| pl_sanger::consequence::cds_of(f, span).map(|c| (f, c)))
+                    .collect();
+                if coding.is_empty() {
+                    return Err("no CDS feature, so there is no protein to change".into());
                 }
-                // Omitted means "keep what is there", which the engine reads as
-                // a recoding.
-                None => *protein.get((residue - 1) as usize).ok_or_else(|| {
-                    format!(
-                        "residue {residue} of a protein {} residues long",
-                        protein.len()
-                    )
-                })?,
-            };
-
-            let plan = pl_mutate::plan(&mol, cds, residue, to, &code)
-                .map_err(|e| format!("{}: {e}", cds.name))?;
-
-            let mut l = first_record_only(&report);
-            if plan.is_silent() {
-                l.push(format!(
-                    "{}: recode residue {} of {} ({}) without changing the protein.",
-                    plan.cds, plan.residue, plan.residues, plan.from as char
-                ));
-            } else {
-                l.push(format!(
-                    "{}: residue {} of {}, {} -> {}.",
-                    plan.cds, plan.residue, plan.residues, plan.from as char, plan.to as char
-                ));
-            }
-            if plan.candidates.is_empty() {
-                l.push("No codon change produces that.".to_string());
-                return Ok(text_result(l.join("\n")));
-            }
-            l.push(String::new());
-            for c in plan.candidates.iter().take(6) {
-                l.push(format!(
-                    "{} -> {} at {} ({} base(s), {}{}, {:.1} per 1000){}",
-                    String::from_utf8_lossy(&c.from),
-                    String::from_utf8_lossy(&c.to),
-                    c.edits
+                let names = || {
+                    coding
                         .iter()
-                        .map(|e| format!(
-                            "{}{}>{}",
-                            e.at,
-                            String::from_utf8_lossy(&e.reference),
-                            String::from_utf8_lossy(&e.query)
+                        .map(|(_, c)| c.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                // Never chosen silently among several: `residue 45` means a
+                // different thing in each gene, so a default would make the answer
+                // depend on which one the asker happened to have in mind.
+                let (feature, cds) = match a.get("cds").and_then(|v| v.as_str()) {
+                    Some(want) => coding
+                        .iter()
+                        .find(|(_, c)| c.name.eq_ignore_ascii_case(want))
+                        .ok_or_else(|| format!("cds {want:?}: this file annotates {}", names()))?,
+                    None if coding.len() == 1 => &coding[0],
+                    None => {
+                        return Err(format!(
+                            "cds: this file annotates {} coding regions ({})",
+                            coding.len(),
+                            names()
                         ))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    c.swaps,
-                    c.effect.as_str(),
-                    match c.rscu {
-                        Some(r) => format!(", RSCU {r:.2}"),
-                        None => String::new(),
-                    },
-                    c.per_thousand,
-                    if c.delivers(plan.to) {
-                        String::new()
-                    } else {
-                        format!(
-                            " -- DOES NOT give {}: {}",
-                            plan.to as char,
-                            match c.residue_after {
-                                Some(r) => format!("the residue reads {}", r as char),
-                                None => "the protein no longer reaches it".into(),
-                            }
-                        )
                     }
-                ));
-                for s in pl_mutate::screen::screens(&mol, cds, c, window, code)
-                    .iter()
-                    .take(1)
-                {
-                    let sites = s
-                        .clean()
-                        .map(|m| m.describe())
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    l.push(match s.recoded {
-                        None => format!("    screen: {sites} -- no extra bases needed"),
-                        Some((r, from, to)) => format!(
+                };
+                let code = pl_sanger::consequence::code_of(feature, fallback);
+
+                let reading = pl_sanger::consequence::coding_sequence(cds, &mol.seq)
+                    .map_err(|e| format!("{}: {e}", cds.name))?;
+                let protein = code.translate_cds(&reading);
+                let to = match a.get("to").and_then(|v| v.as_str()) {
+                    Some(v) => {
+                        let b = v.as_bytes();
+                        if b.len() != 1 {
+                            return Err(format!("to {v:?}: one residue, as a single letter"));
+                        }
+                        b[0]
+                    }
+                    // Omitted means "keep what is there", which the engine reads as
+                    // a recoding.
+                    None => *protein.get((residue - 1) as usize).ok_or_else(|| {
+                        format!(
+                            "residue {residue} of a protein {} residues long",
+                            protein.len()
+                        )
+                    })?,
+                };
+
+                let plan = pl_mutate::plan(&mol, cds, residue, to, &code)
+                    .map_err(|e| format!("{}: {e}", cds.name))?;
+
+                let mut l = first_record_only(&report);
+                if plan.is_silent() {
+                    l.push(format!(
+                        "{}: recode residue {} of {} ({}) without changing the protein.",
+                        plan.cds, plan.residue, plan.residues, plan.from as char
+                    ));
+                } else {
+                    l.push(format!(
+                        "{}: residue {} of {}, {} -> {}.",
+                        plan.cds, plan.residue, plan.residues, plan.from as char, plan.to as char
+                    ));
+                }
+                if plan.candidates.is_empty() {
+                    l.push("No codon change produces that.".to_string());
+                    return Ok(text_result(l.join("\n")));
+                }
+                l.push(String::new());
+                for c in plan.candidates.iter().take(6) {
+                    l.push(format!(
+                        "{} -> {} at {} ({} base(s), {}{}, {:.1} per 1000){}",
+                        String::from_utf8_lossy(&c.from),
+                        String::from_utf8_lossy(&c.to),
+                        c.edits
+                            .iter()
+                            .map(|e| format!(
+                                "{}{}>{}",
+                                e.at,
+                                String::from_utf8_lossy(&e.reference),
+                                String::from_utf8_lossy(&e.query)
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        c.swaps,
+                        c.effect.as_str(),
+                        match c.rscu {
+                            Some(r) => format!(", RSCU {r:.2}"),
+                            None => String::new(),
+                        },
+                        c.per_thousand,
+                        if c.delivers(plan.to) {
+                            String::new()
+                        } else {
+                            format!(
+                                " -- DOES NOT give {}: {}",
+                                plan.to as char,
+                                match c.residue_after {
+                                    Some(r) => format!("the residue reads {}", r as char),
+                                    None => "the protein no longer reaches it".into(),
+                                }
+                            )
+                        }
+                    ));
+                    for s in pl_mutate::screen::screens(&mol, cds, c, window, code)
+                        .iter()
+                        .take(1)
+                    {
+                        let sites = s
+                            .clean()
+                            .map(|m| m.describe())
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        l.push(match s.recoded {
+                            None => format!("    screen: {sites} -- no extra bases needed"),
+                            Some((r, from, to)) => format!(
                             "    screen: {sites}, with residue {r} recoded {} -> {} ({} bp apart)",
                             String::from_utf8_lossy(&from),
                             String::from_utf8_lossy(&to),
                             s.reach
                         ),
-                    });
+                        });
+                    }
                 }
-            }
-            l.push(String::new());
-            l.push(format!(
-                "Codon preference measured over {} codon(s) of this molecule's own CDSs. \
+                l.push(String::new());
+                l.push(format!(
+                    "Codon preference measured over {} codon(s) of this molecule's own CDSs. \
                  Nothing was written.",
-                plan.counted
-            ));
-            text_result(l.join("\n"))
+                    plan.counted
+                ));
+                Ok(text_result(l.join("\n")))
+            })();
+            answer.map_err(|e| {
+                if note.is_empty() {
+                    e
+                } else {
+                    format!("{}\n{e}", note.join("\n"))
+                }
+            })?
         }
         "compare_molecules" => {
             let (refm, ref_report) = load(&text_arg(a, "reference")?)?;
@@ -2526,6 +2694,307 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
                 _ => {}
             }
             lines.push(String::from_utf8_lossy(&t.sequence).to_string());
+            text_result(lines.join("\n"))
+        }
+        "search_library" => {
+            let folder = text_arg(a, "folder")?;
+            if folder.is_empty() {
+                return Err("folder: give the path to a folder to search".into());
+            }
+            let root = std::path::Path::new(&folder);
+            if !root.is_dir() {
+                return Err(format!("{folder}: not a folder"));
+            }
+
+            // `motif` or `enzyme`, never both -- the CLI's rule, for the CLI's
+            // reason: they disagree about what was asked, and a wrong answer is
+            // worse than a missing shorthand. An enzyme name is never allowed to
+            // fall through to being read as bases, which would have `enzyme:
+            // "BsaI"` search for the literal B-s-a-I.
+            let pattern = text_arg(a, "motif")?;
+            let enzyme = text_arg(a, "enzyme")?;
+            let motif = match (pattern.as_str(), enzyme.as_str()) {
+                ("", "") => None,
+                (_, "") => Some(
+                    pl_index::scan::Motif::new(&pattern)
+                        .map_err(|e| format!("motif {pattern:?}: {e}"))?,
+                ),
+                ("", name) => {
+                    let e = pl_enzymes::by_name(name).ok_or_else(|| {
+                        format!(
+                            "enzyme {name:?}: not in the shipped table; {} enzymes are \
+                             available, or give `motif` for the site itself",
+                            pl_enzymes::ENZYMES.len()
+                        )
+                    })?;
+                    Some(pl_index::scan::Motif::new(e.site).map_err(|e| e.to_string())?)
+                }
+                _ => {
+                    return Err(format!(
+                        "give motif or enzyme, not both: motif {pattern:?} and enzyme \
+                         {enzyme:?} are two different questions"
+                    ))
+                }
+            };
+
+            // Counts, so a negative is a refusal rather than a wrap. `as u32`
+            // on a value past `u32::MAX` would truncate silently, which is the
+            // one outcome worse than refusing.
+            let bound = |key: &str| -> Result<Option<u64>, String> {
+                match whole_arg(a, key)? {
+                    Some(v) if v < 0 => Err(format!("{key} {v}: expected a count, not a negative")),
+                    Some(v) => Ok(Some(v as u64)),
+                    None => Ok(None),
+                }
+            };
+            let feature_bound = |key: &str| -> Result<Option<u32>, String> {
+                match bound(key)? {
+                    Some(v) => u32::try_from(v)
+                        .map(Some)
+                        .map_err(|_| format!("{key} {v}: larger than any feature count can be")),
+                    None => Ok(None),
+                }
+            };
+
+            let filters = pl_index::query::Filters {
+                topology: match text_arg(a, "topology")?.as_str() {
+                    "" => None,
+                    t => Some(pl_index::Topology::from_name(t).ok_or_else(|| {
+                        format!("topology {t:?}: expected circular, linear or undeclared")
+                    })?),
+                },
+                state: match text_arg(a, "state")?.as_str() {
+                    "" => None,
+                    st => Some(pl_index::State::from_name(st).ok_or_else(|| {
+                        format!("state {st:?}: expected one of {}", pl_index::State::names())
+                    })?),
+                },
+                min_len: bound("min_length")?,
+                max_len: bound("max_length")?,
+                min_features: feature_bound("min_features")?,
+                max_features: feature_bound("max_features")?,
+            };
+
+            let absent = flag_arg(a, "absent")?.unwrap_or(false);
+            if absent && motif.is_none() {
+                return Err(
+                    "absent needs motif or enzyme: it inverts the sequence criterion \
+                            and there is nothing here to invert"
+                        .into(),
+                );
+            }
+
+            let name = text_arg(a, "name")?;
+            let text = text_arg(a, "text")?;
+
+            // Destructured rather than six chained `.is_some()` calls: a filter
+            // added to `Filters` later has to be named here or this stops
+            // compiling, where a chain would quietly stop counting it and let a
+            // query carrying only that new filter be read as carrying nothing.
+            let pl_index::query::Filters {
+                topology,
+                state,
+                min_len,
+                max_len,
+                min_features,
+                max_features,
+            } = &filters;
+            let filtered = topology.is_some()
+                || state.is_some()
+                || min_len.is_some()
+                || max_len.is_some()
+                || min_features.is_some()
+                || max_features.is_some();
+
+            // A QUERY WITH NO CRITERIA IS NOT A SEARCH. `pl find <dir>` with
+            // none prints every record and says "N record(s) matched", which at
+            // a terminal reads as the inventory it is -- a person can see they
+            // asked for nothing. Across this boundary it reads as a result: an
+            // assistant told to "find the plasmids with the kanamycin marker"
+            // that mis-spells the argument would get the entire library back
+            // labelled `matched` and report it as the answer. Refused before the
+            // walk, so the refusal costs nothing and arrives instead of a
+            // folder's worth of rows.
+            if motif.is_none() && name.is_empty() && text.is_empty() && !filtered {
+                return Err(
+                    "search_library needs at least one criterion: motif, enzyme, \
+                            name, text, topology, state, a length bound or a feature-count \
+                            bound. A query with none matches every record and would come \
+                            back as a search result."
+                        .into(),
+                );
+            }
+
+            let depth = match whole_arg(a, "max_depth")? {
+                // Refused, not clamped. 0 is IN range and means what it says:
+                // measured, a walk bounded at 0 reads the files directly in the
+                // folder and reports every subdirectory it did not enter, which
+                // is a useful way to ask about one directory. An earlier version
+                // refused it on the guess that it would read nothing at all and
+                // come back indistinguishable from an empty library; the guess
+                // was wrong and the refusal would have removed a real option.
+                Some(v) if !(0..=1024).contains(&v) => {
+                    return Err(format!("max_depth {v}: expected 0 to 1024"))
+                }
+                Some(v) => v as usize,
+                None => pl_scan::WalkOptions::default().max_depth,
+            };
+            let limit = match whole_arg(a, "limit")? {
+                Some(v) if !(1..=500).contains(&v) => {
+                    return Err(format!("limit {v}: expected 1 to 500"))
+                }
+                Some(v) => v as usize,
+                None => 20,
+            };
+
+            let (lib, report, used_index) = scan_folder(root, depth);
+            let q = pl_index::query::Query {
+                name: (!name.is_empty()).then_some(name),
+                text: (!text.is_empty()).then_some(text),
+                motif: motif.clone(),
+                filters,
+                absent,
+            };
+            let results = pl_index::query::run(&lib.rows, &lib.packed, &q);
+
+            let mut lines = Vec::new();
+            lines.push(format!(
+                "{} record(s) in {} file(s){}",
+                report.records,
+                report.files_seen,
+                if used_index {
+                    format!(
+                        "; {} row(s) came unchanged from the index `pl index` wrote, {} file(s) \
+                         read",
+                        report.reused, report.parsed
+                    )
+                } else {
+                    "; no index to read, so every file was read".into()
+                }
+            ));
+            // THE WALK STOPPED EARLY, SO "NO MATCHES" IS NOT AN ANSWER. The
+            // CLI puts this on stderr, which nothing on this side of a stdio
+            // transport ever shows the caller, so it goes in the reply or it
+            // goes nowhere.
+            if let Some(why) = &report.incomplete {
+                lines.push(format!("scan incomplete: {why}"));
+                lines.push(
+                    "records under the part that was not walked are missing from everything \
+                     below"
+                        .into(),
+                );
+            }
+            if !report.unreadable.is_empty() {
+                lines.push(format!(
+                    "{} file(s) could not be read{}:",
+                    report.unreadable.len(),
+                    elided(report.unreadable.len(), "first")
+                ));
+                for (path, why) in report.unreadable.iter().take(SHOWN) {
+                    lines.push(format!("  {path}: {why}"));
+                }
+            }
+            lines.push("--".into());
+
+            if let Some(m) = &motif {
+                lines.push(format!(
+                    "{}{}",
+                    m.describe(),
+                    if absent {
+                        "  --  records WITHOUT it"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            let matched = results.matches.len();
+            if matched == 0 {
+                lines.push("no records matched".into());
+            } else {
+                lines.push(format!(
+                    "{matched} record(s) matched{}",
+                    if matched > limit {
+                        format!(", first {limit} shown")
+                    } else {
+                        String::new()
+                    }
+                ));
+            }
+            for m in results.matches.iter().take(limit) {
+                let row = m.row;
+                // `hits_total`, never `hits.len()`: the kept coordinates stop
+                // at `MAX_RETAINED_HITS` across the whole result set, so on a
+                // short motif the list is a prefix and its length is the
+                // bound, not the number of sites. That bound is a million, so
+                // no test here can reach it -- `pl-index`'s `query` tests
+                // build the case and check the count past it. What the test
+                // beside this one covers is the four-position display cap.
+                let hits = if q.motif.is_none() || absent {
+                    String::new()
+                } else {
+                    let first: Vec<String> = m
+                        .hits
+                        .iter()
+                        .take(4)
+                        .map(|h| {
+                            format!(
+                                "{}{}{}",
+                                h.start,
+                                h.strand.as_str(),
+                                if h.wrapped { "~" } else { "" }
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "  {} hit(s){}",
+                        m.hits_total,
+                        if first.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " at {}{}",
+                                first.join(", "),
+                                if m.hits_total > first.len() as u64 {
+                                    ", ..."
+                                } else {
+                                    ""
+                                }
+                            )
+                        }
+                    )
+                };
+                lines.push(format!(
+                    "  {}#{}  {}  {} bp {}{}",
+                    row.path,
+                    row.record + 1,
+                    if row.name.is_empty() {
+                        "(unnamed)"
+                    } else {
+                        &row.name
+                    },
+                    row.length,
+                    row.topology.as_str(),
+                    hits
+                ));
+            }
+            if results.dropped_hits > 0 {
+                lines.push(format!(
+                    "{} hit position(s) were counted but not kept; the positions listed above \
+                     are a prefix",
+                    results.dropped_hits
+                ));
+            }
+
+            // GATED ON THE MOTIF, which `Coverage::describe` asks every caller
+            // to do and names as the thing a third one would have to repeat.
+            // With no sequence criterion `searched` is 0 by design, so an
+            // ungated footer reads "0 of 3,047 records searched" under a page of
+            // name matches -- the lying footer this whole feature exists to
+            // avoid.
+            if motif.is_some() {
+                lines.push("---".into());
+                lines.push(results.coverage.describe());
+            }
             text_result(lines.join("\n"))
         }
         "methods" => match pl_doc::topic(&text_arg(a, "topic")?) {
@@ -4267,6 +4736,18 @@ FEATURES             Location/Qualifiers
         fixture("multi.fa", &format!(">recA\n{a}\n>recB\n{b}\n>recC\n{c}\n"))
     }
 
+    /// PROVEN TO FAIL, twice, each time the reach of this test was widened.
+    /// Deriving the tool list from `tool_list()` caught `sequence_statistics`
+    /// answering about record 1 and `design_primers` dropping the note on its
+    /// refusal path. Looking for `file` and `reference` as well as `path` --
+    /// three tools named their file argument something this never asked for --
+    /// caught the third: `plan_mutation answered about record 1 as though it
+    /// were the file: no CDS feature, so there is no protein to change`, when
+    /// record 2 of that file may annotate one.
+    ///
+    /// The pattern across all three is the same and worth naming: the bug was
+    /// never in the tool that the test's name promised to cover. It was in the
+    /// tool the test could not reach, and each widening found one.
     #[test]
     fn a_file_holding_more_than_one_record_says_so_on_every_tool() {
         // `load_with_report` returns the report and the shared closure bound it
@@ -4291,17 +4772,45 @@ FEATURES             Location/Qualifiers
                 .and_then(Value::as_str)
                 .expect("every tool is declared with a name")
                 .to_string();
-            let takes_path = decl
-                .get("inputSchema")
-                .and_then(|s| s.get("properties"))
-                .and_then(|p| p.get("path"))
-                .is_some();
-            if !takes_path {
+            // WHICH ARGUMENT TAKES THE FILE. It was `path` and nothing else,
+            // and `path` is not what three of these call it: `plan_mutation`
+            // takes `file`, `compare_molecules` and `verify_clone` take
+            // `reference`. All three were skipped in silence by a test whose
+            // name claims every tool -- the same shape of gap as the
+            // hand-written list this loop replaced, one level further in. All
+            // three do carry the note; nothing had been checking that they
+            // still did.
+            let props = decl.get("inputSchema").and_then(|s| s.get("properties"));
+            let slot = ["path", "file", "reference"]
+                .into_iter()
+                .find(|k| props.and_then(|p| p.get(k)).is_some());
+            let Some(slot) = slot else {
+                // A tool that reads no single file has no record count to
+                // carry. The three are named here rather than skipped by
+                // absence: `methods` reads nothing, `melting_temperature`
+                // takes bases directly, and `search_library` reads a whole
+                // folder and reports every record in it, so "this file holds 3
+                // records" would be a sentence about the wrong thing.
+                assert!(
+                    matches!(
+                        name.as_str(),
+                        "methods" | "melting_temperature" | "search_library"
+                    ),
+                    "{name} names its file argument something this guard does not look for, \
+                     and is not one of the tools that reads no file. Call it `path`, or add \
+                     it to the list above and say why it reads none."
+                );
                 continue;
-            }
-            // What each one needs BESIDES `path` to get far enough to answer.
+            };
+            // What each one needs BESIDES the file to get far enough to answer.
             let extra: Vec<(&str, Value)> = match name.as_str() {
                 "read_molecule" | "checksum" | "annotate" | "sequence_statistics" => vec![],
+                // Both sides are the same three-record file, so whichever one
+                // the note is dropped for, it is dropped here.
+                "compare_molecules" => vec![("query", s(path.clone()))],
+                "plan_mutation" => vec![("residue", Value::Number(1.0))],
+                // Bases, not a path: `reads` takes .ab1 files.
+                "verify_clone" => vec![("read_sequence", s("ACGTACGTACGTACGTACGTACGT"))],
                 "digest" | "simulate_gel" => vec![("enzymes", s("EcoRI"))],
                 "open_reading_frames" => vec![("min_aa", Value::Number(1.0))],
                 "find_motif" => vec![("motif", s("GAATTC"))],
@@ -4314,13 +4823,13 @@ FEATURES             Location/Qualifiers
                 // be re-justified if that ever changes.
                 "read_trace" => continue,
                 other => panic!(
-                    "{other} takes a `path` and this test does not know how to drive it. \
+                    "{other} takes a file and this test does not know how to drive it. \
                      Add it above -- or, if it reads something other than a sequence file, \
                      exempt it and say why. Leaving it out is how `sequence_statistics` \
                      went three releases answering about record 1 in silence."
                 ),
             };
-            let mut all = vec![("path", s(path.clone()))];
+            let mut all = vec![(slot, s(path.clone()))];
             all.extend(extra);
             let text = call_tool(&name, all);
             assert!(
@@ -4799,5 +5308,385 @@ FEATURES             Location/Qualifiers
             "a file with no quality values was given a mean of 0.0: {text}"
         );
         assert!(!text.contains("mean quality"), "{text}");
+    }
+
+    // ---- search_library ---------------------------------------------------
+
+    /// A folder holding `files`, for the one tool that reads a folder.
+    ///
+    /// Named per process and per call for the reason [`fixture`] is: several
+    /// tests here build a library, `cargo test` runs them on several threads,
+    /// and two of them sharing a directory would have one scanning while the
+    /// other was still writing into it.
+    fn library(files: &[(&str, &str)]) -> String {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NTH: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "pl-mcp-lib-{}-{}",
+            std::process::id(),
+            NTH.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("a temp directory");
+        for (name, text) in files {
+            let p = dir.join(name);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).expect("a temp subdirectory");
+            }
+            std::fs::write(&p, text).expect("a library file");
+        }
+        dir.display().to_string()
+    }
+
+    /// A FASTA record of `bases` under `name`.
+    fn fa(name: &str, bases: &str) -> String {
+        format!(">{name}\n{bases}\n")
+    }
+
+    /// PROVEN TO FAIL: with the motif dropped from the `Query` — `2 record(s)
+    /// matched   has.fa#1  carrier  66 bp undeclared   none.fa#1  clean  66 bp
+    /// undeclared --- 0 of 2 records searched`, so every record in the folder
+    /// came back as carrying a site none of them was checked for.
+    #[test]
+    fn a_library_search_finds_the_record_carrying_the_site_and_not_the_others() {
+        let dir = library(&[
+            (
+                "has.fa",
+                &fa(
+                    "carrier",
+                    &format!("{}GAATTC{}", "A".repeat(30), "A".repeat(30)),
+                ),
+            ),
+            ("none.fa", &fa("clean", &"ACGTTT".repeat(11))),
+        ]);
+        let text = call_tool(
+            "search_library",
+            vec![("folder", s(dir)), ("motif", s("GAATTC"))],
+        );
+        assert!(text.contains("1 record(s) matched"), "{text}");
+        assert!(text.contains("carrier"), "{text}");
+        assert!(
+            !text.contains("clean"),
+            "the record with no site was listed: {text}"
+        );
+        assert!(text.contains("1 hit(s) at 31±"), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with the `if motif.is_some()` gate removed — `a search
+    /// with no sequence criterion printed a coverage footer: ... 1 record(s)
+    /// matched   pUC.fa#1  pUC  66 bp undeclared --- 0 of 2 records searched`.
+    ///
+    /// This is the gate [`pl_index::query::Coverage::describe`] asks every
+    /// caller to apply and names as the one a third caller would have to repeat.
+    #[test]
+    fn a_name_search_does_not_report_that_nothing_was_searched() {
+        let dir = library(&[
+            ("pUC.fa", &fa("pUC", &"ACGTTT".repeat(11))),
+            ("pET.fa", &fa("pET", &"TTGCAA".repeat(11))),
+        ]);
+        let text = call_tool(
+            "search_library",
+            vec![("folder", s(dir)), ("name", s("pUC"))],
+        );
+        assert!(text.contains("1 record(s) matched"), "{text}");
+        assert!(text.contains("pUC"), "{text}");
+        assert!(
+            !text.contains("records searched"),
+            "a search with no sequence criterion printed a coverage footer: {text}"
+        );
+    }
+
+    /// PROVEN TO FAIL: with the no-criteria guard removed — `an empty query
+    /// came back as a result: 2 record(s) in 2 file(s); no index to read, so
+    /// every file was read -- 2 record(s) matched   pET.fa#1  pET  66 bp
+    /// undeclared   pUC.fa#1  pUC  66 bp undeclared`, at `isError: false`.
+    #[test]
+    fn a_library_search_with_no_criteria_is_refused() {
+        let dir = library(&[
+            ("pUC.fa", &fa("pUC", &"ACGTTT".repeat(11))),
+            ("pET.fa", &fa("pET", &"TTGCAA".repeat(11))),
+        ]);
+        let (text, failed) = call_tool_full("search_library", vec![("folder", s(dir))]);
+        assert!(failed, "an empty query came back as a result: {text}");
+        assert!(text.contains("at least one criterion"), "{text}");
+        // The refusal has to name what CAN be asked, or it sends the caller
+        // back to the schema to guess.
+        for named in ["motif", "enzyme", "name", "text", "topology"] {
+            assert!(
+                text.contains(named),
+                "the refusal does not name {named}: {text}"
+            );
+        }
+    }
+
+    /// PROVEN TO FAIL: with the index-saving line from `pl find`'s
+    /// `open_library` copied into `scan_folder` — `the read-only server calls
+    /// the index writer at line 1010; the documented promise that it cannot
+    /// change a file is no longer true`.
+    ///
+    /// The companion to `no_tool_can_write_anything`, which holds the same
+    /// promise by reading the tool *names*. A folder scan is the one place in
+    /// this binary with a writer within reach: `pl find` saves the index it
+    /// built, and copying that arm over would have brought the save with it.
+    ///
+    /// It reads **code**, not the whole file, and the comment lines are
+    /// stripped for a reason that was not theoretical: `scan_folder`'s own
+    /// documentation states the rule, naming the function it must not call, and
+    /// the first version of this test failed on that sentence. A guard that
+    /// cannot survive the prose explaining it is a guard nobody can keep.
+    #[test]
+    fn searching_a_library_never_saves_an_index() {
+        const SELF: &str = include_str!("main.rs");
+        // Assembled, so the needle does not appear in this file as itself.
+        let needle = format!("pl_scan{}save(", "::");
+        let offender = SELF
+            .lines()
+            .enumerate()
+            .find(|(_, l)| !l.trim_start().starts_with("//") && l.contains(&needle));
+        assert!(
+            offender.is_none(),
+            "the read-only server calls the index writer at line {}; the documented promise \
+             that it cannot change a file is no longer true",
+            offender.map(|(n, _)| n + 1).unwrap_or(0)
+        );
+    }
+
+    /// PROVEN TO FAIL: with `report.incomplete` left unreported — `a walk that
+    /// stopped early did not say the scan was incomplete: 1 record(s) in 1
+    /// file(s); no index to read, so every file was read   1 file(s) could not
+    /// be read:     <dir>/deep/deeper: deeper than --max-depth 1 -- GAATTC (6
+    /// bp, palindromic) - both strands   no records matched --- 1 of 1 records
+    /// searched`, at `isError: false`, where the record carrying the site was
+    /// two levels down.
+    ///
+    /// Note what the transcript shows and the first version of this comment
+    /// did not: the directory the bound stopped at is ALSO in the unreadable
+    /// list, so the break does not hide the bound completely. `incomplete` is
+    /// still the line that matters, because it is the one that says the result
+    /// set is partial as a whole rather than naming one path, and because
+    /// nothing was removed from the index on a truncated walk.
+    #[test]
+    fn a_walk_that_stopped_at_the_depth_bound_says_so() {
+        let dir = library(&[
+            ("top.fa", &fa("top", &"ACGTTT".repeat(11))),
+            (
+                "deep/deeper/buried.fa",
+                &fa(
+                    "buried",
+                    &format!("{}GAATTC{}", "A".repeat(30), "A".repeat(30)),
+                ),
+            ),
+        ]);
+        let text = call_tool(
+            "search_library",
+            vec![
+                ("folder", s(dir)),
+                ("motif", s("GAATTC")),
+                ("max_depth", Value::Number(1.0)),
+            ],
+        );
+        // The CLI prints this on stderr. Across a stdio transport stderr goes
+        // nowhere the caller can see, so "no records matched" would be the
+        // whole reply and would read as searched-and-absent.
+        assert!(
+            text.contains("scan incomplete"),
+            "a walk that stopped early did not say the scan was incomplete: {text}"
+        );
+        assert!(text.contains("not walked"), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with `.take(4)` widened to `.take(99)` — `six positions
+    /// were listed under a cap of four: ...  6 hit(s) at 1±, 21±, 41±, 61±,
+    /// 81±, 101±`, with no ellipsis, so a record with four hundred sites would
+    /// have printed four hundred positions into the reply.
+    ///
+    /// It does NOT prove that `hits_total` is used rather than `hits.len()`:
+    /// `query::run` retains every hit until a million of them, so the two are
+    /// equal for any library a test can build, and an assertion that they
+    /// differ here would be one that cannot fail. `pl-index`'s own
+    /// `query` tests build the million-hit case and check the count past the
+    /// retention bound; this checks the display cap, which is the part this
+    /// file decides.
+    #[test]
+    fn the_positions_listed_are_capped_and_the_count_beside_them_is_not() {
+        let unit = format!("GAATTC{}", "A".repeat(14));
+        let dir = library(&[("many.fa", &fa("many", &unit.repeat(6)))]);
+        let text = call_tool(
+            "search_library",
+            vec![("folder", s(dir)), ("motif", s("GAATTC"))],
+        );
+        assert!(
+            text.contains("6 hit(s)"),
+            "the hit count was the length of the shown list: {text}"
+        );
+        // Four positions, then an honest ellipsis rather than silence.
+        assert!(text.contains("1±, 21±, 41±, 61±, ..."), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with the `absent && motif.is_none()` guard removed — `an
+    /// inversion with nothing to invert answered: 2 record(s) in 2 file(s); no
+    /// index to read, so every file was read -- 2 record(s) matched
+    /// pET.fa#1  pET  66 bp undeclared   pUC.fa#1  pUC  66 bp undeclared`,
+    /// which returns the whole library under a flag that reads as a filter.
+    #[test]
+    fn absent_without_a_motif_is_refused() {
+        let dir = library(&[
+            ("pUC.fa", &fa("pUC", &"ACGTTT".repeat(11))),
+            ("pET.fa", &fa("pET", &"TTGCAA".repeat(11))),
+        ]);
+        let (text, failed) = call_tool_full(
+            "search_library",
+            vec![
+                ("folder", s(dir)),
+                ("name", s("p")),
+                ("absent", Value::Bool(true)),
+            ],
+        );
+        assert!(
+            failed,
+            "an inversion with nothing to invert answered: {text}"
+        );
+        assert!(text.contains("nothing here to invert"), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with the enzyme's site replaced by its name — `byte 4 is
+    /// \'I\', which is not an IUPAC nucleotide code and can never match`, which
+    /// is the error `enzyme: "BsaI"` earns the moment the name is read as
+    /// bases. A four-letter name made only of IUPAC codes would not even error.
+    #[test]
+    fn a_library_search_takes_an_enzyme_by_name_and_never_as_bases() {
+        let dir = library(&[
+            (
+                "bsa.fa",
+                &fa(
+                    "bsa",
+                    &format!("{}GGTCTC{}", "A".repeat(30), "A".repeat(30)),
+                ),
+            ),
+            ("none.fa", &fa("clean", &"ACGTTT".repeat(11))),
+        ]);
+        let text = call_tool(
+            "search_library",
+            vec![("folder", s(dir.clone())), ("enzyme", s("BsaI"))],
+        );
+        assert!(text.contains("1 record(s) matched"), "{text}");
+        assert!(text.contains("bsa"), "{text}");
+
+        // A name that is not in the table is refused with the size of the
+        // table, never searched for as the literal bases B-s-a-I.
+        let (text, failed) = call_tool_full(
+            "search_library",
+            vec![("folder", s(dir.clone())), ("enzyme", s("NotAnEnzyme"))],
+        );
+        assert!(failed, "{text}");
+        assert!(text.contains("not in the shipped table"), "{text}");
+
+        // And the two ways of asking are not a pair.
+        let (text, failed) = call_tool_full(
+            "search_library",
+            vec![
+                ("folder", s(dir)),
+                ("enzyme", s("BsaI")),
+                ("motif", s("GAATTC")),
+            ],
+        );
+        assert!(failed, "{text}");
+        assert!(text.contains("two different questions"), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with `Some(v) => Ok(Some(v as u64))` and no sign check —
+    /// `min_length -1 was read as a bound: ... no records matched`, because
+    /// `-1 as u64` is 18446744073709551615 and no record is that long, so an
+    /// obvious typo came back as a clean negative answer.
+    #[test]
+    fn a_negative_bound_is_refused_rather_than_wrapped() {
+        let dir = library(&[("pUC.fa", &fa("pUC", &"ACGTTT".repeat(11)))]);
+        let (text, failed) = call_tool_full(
+            "search_library",
+            vec![
+                ("folder", s(dir)),
+                ("name", s("pUC")),
+                ("min_length", Value::Number(-1.0)),
+            ],
+        );
+        assert!(failed, "min_length -1 was read as a bound: {text}");
+        assert!(text.contains("not a negative"), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with the argument dropped — `a bound of 0 still walked
+    /// the subdirectory: 2 record(s) in 2 file(s); no index to read, so every
+    /// file was read -- 2 record(s) matched   deep/buried.fa#1  buried  66 bp
+    /// undeclared   top.fa#1  top  66 bp undeclared`, which is what a run with
+    /// no bound at all prints.
+    ///
+    /// The bug `pl find --max-depth` carried and `scan_options` documents: an
+    /// option read and then not used leaves a run character-for-character
+    /// identical to one that never passed it, so nothing in the output can be
+    /// checked against what was asked for. Depth 0 is the cheapest value to
+    /// prove it with, because it is the one no default could be mistaken for.
+    #[test]
+    fn a_depth_bound_of_zero_reads_the_folder_and_names_what_it_did_not_enter() {
+        let dir = library(&[
+            ("top.fa", &fa("top", &"ACGTTT".repeat(11))),
+            ("deep/buried.fa", &fa("buried", &"TTGCAA".repeat(11))),
+        ]);
+        let text = call_tool(
+            "search_library",
+            vec![
+                ("folder", s(dir.clone())),
+                ("name", s("p")),
+                ("max_depth", Value::Number(0.0)),
+            ],
+        );
+        // The folder's own files are read...
+        assert!(
+            text.contains("top.fa"),
+            "max_depth was accepted and not applied: {text}"
+        );
+        // ...the subdirectory is not...
+        assert!(
+            !text.contains("buried"),
+            "a bound of 0 still walked the subdirectory: {text}"
+        );
+        // ...and the reply says which, rather than leaving a partial answer
+        // looking like a whole one.
+        assert!(text.contains("scan incomplete"), "{text}");
+        assert!(text.contains("deep"), "{text}");
+
+        // A negative depth is not a bound; `whole_arg` keeps it a number and the
+        // range check refuses it rather than casting it to a huge `usize`.
+        let (text, failed) = call_tool_full(
+            "search_library",
+            vec![
+                ("folder", s(dir)),
+                ("name", s("p")),
+                ("max_depth", Value::Number(-1.0)),
+            ],
+        );
+        assert!(failed, "max_depth -1 was accepted: {text}");
+        assert!(text.contains("expected 0 to 1024"), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with the `is_dir` check removed — `a file was accepted
+    /// as a folder: 0 record(s) in 0 file(s); no index to read, so every file
+    /// was read   scan incomplete: <path>: Not a directory (os error 20)
+    /// records under the part that was not walked are missing from everything
+    /// below   1 file(s) could not be read:     <path>: Not a directory (os
+    /// error 20) -- no records matched`, at `isError: false`.
+    ///
+    /// Measured, and not what was guessed here first: the walk does not climb
+    /// to the file's parent and answer about its neighbours. What it does is
+    /// worse in a quieter way — it returns a well-formed *search result*,
+    /// `no records matched`, for a path that was never searchable, with the
+    /// real reason reported twice over as a file it could not read. A caller
+    /// that passed a file by mistake gets an answer rather than a correction.
+    #[test]
+    fn a_file_given_where_a_folder_belongs_is_refused() {
+        let path = fixture("one.fa", &fa("pUC", &"ACGTTT".repeat(11)));
+        let (text, failed) = call_tool_full(
+            "search_library",
+            vec![("folder", s(path)), ("name", s("pUC"))],
+        );
+        assert!(failed, "a file was accepted as a folder: {text}");
+        assert!(text.contains("not a folder"), "{text}");
     }
 }

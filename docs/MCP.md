@@ -1,6 +1,6 @@
 # Connecting an assistant
 
-`bins/pl-mcp` is an MCP server: sixteen read-only tools over JSON-RPC on stdin and
+`bins/pl-mcp` is an MCP server: seventeen read-only tools over JSON-RPC on stdin and
 stdout, so an assistant can ask questions about a plasmid on your disk. It has
 no dependencies, like the crates behind it, and **no tool in it writes
 anything** — `no_tool_can_write_anything` in `bins/pl-mcp/src/main.rs` holds it
@@ -73,6 +73,7 @@ It reads the files whose paths it is given and nothing else.
 | `annotate` | Which known features are in it — as proposals to check against a cited accession, and only rows a named curator signed off unless `include_proposed` is set. |
 | `digest` | Where named enzymes cut and what fragments come out, both strands, across the origin of a circular molecule. |
 | `find_motif` | Where a sequence occurs, on both strands, IUPAC degenerate codes allowed — so it answers for any site you can write down, where `digest` knows only the enzymes it ships. A site spanning the origin of a circular molecule is found, not missed. |
+| `search_library` | The same question over a whole FOLDER: which records in it carry this motif or this enzyme's site, or carry this name or annotation text, or fall in this length or feature-count range — and with `absent`, which ones do **not** carry the site, so a backbone still free of the enzyme you mean to cut with can be found. A record it could not search is reported as excluded, never counted as a non-match. |
 | `simulate_gel` | Will the digest be readable? Where each band lands against a ladder, and **which fragments share a band** — two fragments a few hundred bp apart at 6 kb are one band in the tube and two rows in a table. Modelled, not measured, and it says so. |
 | `open_reading_frames` | ORFs in six frames, under any of the 27 NCBI genetic codes. |
 | `sequence_statistics` | Base composition, GC, codon usage with RSCU, repeats that make a construct hard to synthesise — and for a residue chain, mass, pI, extinction at 280 nm, GRAVY and the instability index. Every figure carries what it was computed from. |
@@ -91,7 +92,7 @@ It reads the files whose paths it is given and nothing else.
 The point is not that an assistant can run `digest`. It is that the questions a
 cloning project actually generates are questions you would otherwise answer by
 opening a file in a viewer, reading numbers off it, and typing them somewhere
-else — and that an assistant with these sixteen tools can answer several of them in
+else — and that an assistant with these seventeen tools can answer several of them in
 one pass without any of those numbers being retyped or remembered.
 
 **Did my clone come back right?** Two tools answer this from different inputs.
@@ -128,6 +129,14 @@ assistant picks one that cuts the right one once and the wrong one never.
 different bases get the same answer — which is the comparison a filename cannot
 make and a byte comparison gets wrong.
 
+**Which of my plasmids can I cut with this?** `search_library` over the folder
+they live in, with `absent` set: the answer is the records that carry no site for
+the enzyme, which is the shape of the question a cloning step actually asks. The
+same call with `absent` off answers the other half — every construct that already
+carries the site, so a guide RNA target or a screening band can be checked for
+uniqueness across the library rather than one file at a time. It is also the only
+tool here that reads a folder; everything else takes a single path.
+
 **What do I write in the paper?** `methods` returns the methods paragraph for an
 operation with its limits, generated from the parameters the code uses, so the
 sentence describes the computation that actually ran.
@@ -154,10 +163,14 @@ sentence describes the computation that actually ran.
   unknown band, and every answer carries that sentence. Supercoiling is not
   modelled either, which is why an uncut circular plasmid comes back with no
   band at all rather than one at its contour length.
-- **`find_motif` searches one file, not a library.** `pl find`, which queries an
-  index built over a whole folder, is still CLI-only — it needs an index written
-  to disk first, so it does not fit the one-path-per-call shape the rest of
-  these share.
+- **`search_library` writes no index.** `pl index` saves one and this will read
+  it, so a library that has been indexed is searched from the index and only the
+  changed files are re-read. Without one every call reads every file again: the
+  tool cannot write the index that would make the second call fast, because the
+  promise above is that it cannot write anything. Its walk also stops at 32
+  directory levels by default, does not follow symlinks, and skips `.git`,
+  `node_modules`, `target` and `.polylinker`; a walk that hit the depth bound
+  says so in the reply, where the CLI says it on stderr.
 - **The protocol revision is `2024-11-05`**, the first one published, pinned at
   `bins/pl-mcp/src/main.rs`. Clients negotiate and current ones accept it. It
   has not been tested against a client that refuses it, and that constant is the
@@ -177,7 +190,7 @@ printf '%s\n' \
 
 On the 0.18.0 build the first reply is
 `{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"polylinker","version":"0.18.0"}}`
-and the second lists sixteen tools. Nothing is written to stderr and the exit status
+and the second lists seventeen tools. Nothing is written to stderr and the exit status
 is 0. If your client shows the server as failed, run those three lines first: a
 reply here and a failure there is a client configuration problem, not a server
 one.

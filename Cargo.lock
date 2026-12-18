@@ -2527,6 +2527,7 @@ dependencies = [
  "pl-mutate",
  "pl-primer",
  "pl-sanger",
+ "pl-scan",
  "pl-seqstat",
  "pl-thermo",
 ]
