@@ -23,7 +23,7 @@ covers the release *manifest*, which is a different thing;
 [`docs/RELEASING.md`](docs/RELEASING.md) is precise about which guarantee is
 which.
 
-## [Unreleased]
+## [0.19.0] - 2026-12-18
 
 ### Added
 
@@ -4487,7 +4487,8 @@ First public release.
 - **No manifest signature.** `SHA256SUMS.txt` shipped unsigned, so the release
   page proved integrity and not origin. Added in 0.1.2.
 
-[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/liorlobel/polylinker/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.19.0
 [0.18.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.18.0
 [0.17.0]: https://github.com/liorlobel/polylinker/releases/tag/v0.17.0
 [0.16.1]: https://github.com/liorlobel/polylinker/releases/tag/v0.16.1
