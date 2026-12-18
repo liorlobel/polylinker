@@ -238,6 +238,16 @@ fn tool_list() -> Vec<Value> {
         .map(|t| t.name)
         .collect::<Vec<_>>()
         .join(", ");
+    // And the ladders, for the same reason the topics are generated: a
+    // hand-written list of names that already exist in code is a list that
+    // will be wrong the first time one is added. `pl gel` builds its error
+    // message from `LADDERS` too, so the two surfaces cannot disagree about
+    // which ladders ship.
+    let ladders = pl_gel::LADDERS
+        .iter()
+        .map(|l| l.name)
+        .collect::<Vec<_>>()
+        .join(", ");
     vec![
         tool(
             "read_molecule",
@@ -557,6 +567,133 @@ fn tool_list() -> Vec<Value> {
             &["reference"],
         ),
         tool(
+            "find_motif",
+            "Where a sequence occurs, on both strands. Takes IUPAC degenerate \
+             codes, so `GGTCTC` finds a BsaI site and `TATAWAW` a TATA box, \
+             and reports each hit's strand, the bases actually found there, \
+             and whether it wraps the origin. The topology comes from the \
+             file: on a circular molecule a site spanning the origin is found \
+             rather than missed, which is the whole difference between `no \
+             hits` and the truth for a site in the last few bases of a \
+             plasmid. This answers questions about a sequence you can write \
+             down -- is this guide RNA target unique, does my insert already \
+             carry the site I am about to cut with, where is the promoter -- \
+             where `digest` knows only the enzymes it ships.",
+            vec![
+                ("path", "string", "Path to the file to search"),
+                (
+                    "motif",
+                    "string",
+                    "The sequence to find; IUPAC codes allowed (N, R, Y, W, S, ...)",
+                ),
+                (
+                    "topology",
+                    "string",
+                    "`circular` or `linear`, to override what the file declares",
+                ),
+            ],
+            &["path", "motif"],
+        ),
+        tool(
+            "primer_sites",
+            "Where a primer anneals to a template, and what part of it does \
+             not. Every binding site comes back with its strand, its span, the \
+             annealed footprint, any 5' tail hanging off the end, how many \
+             mismatches the footprint carries, and a melting temperature OVER \
+             THE FOOTPRINT ONLY -- a tail never contributes to Tm, and a \
+             number that pretends otherwise is how a primer that works on \
+             paper fails in the tube. A footprint carrying a mismatch gets no \
+             Tm at all rather than an approximate one, because the \
+             nearest-neighbour model behind it describes a perfect duplex and \
+             would be wrong in the direction that kills the reaction. More \
+             than one site is called out as such: a primer with two binding \
+             sites is not specific to one place, whatever its Tm says. The \
+             complement of `design_primers`, which picks a pair for a region; \
+             this takes primers you already have and says what they will do.",
+            vec![
+                ("path", "string", "Path to the template file"),
+                (
+                    "primers",
+                    "string",
+                    "Comma-separated primer sequences, written 5' to 3'",
+                ),
+                (
+                    "seed",
+                    "integer",
+                    "Length of the 3'-anchored exact seed; default 14",
+                ),
+                (
+                    "exact",
+                    "boolean",
+                    "Stop the footprint at the first mismatch -- the \
+                     pydna/SnapGene rule -- instead of extending through \
+                     isolated ones. Leave it off for a mutagenesis primer, \
+                     which carries the change it is introducing and still \
+                     anneals.",
+                ),
+                (
+                    "seed_mismatch",
+                    "boolean",
+                    "Allow one mismatch inside the seed, never at the 3' base",
+                ),
+            ],
+            &["path", "primers"],
+        ),
+        tool(
+            "simulate_gel",
+            "Will this digest be readable on a gel? Runs the fragments against \
+             a size ladder and reports where each band lands, in millimetres \
+             -- and, the point of the tool, WHICH FRAGMENTS SHARE A BAND. Two \
+             fragments a few hundred bp apart at 6 kb do not resolve on a 1% \
+             gel, so a digest that looks diagnostic as a list of numbers can \
+             be unreadable in the tube; those are reported as one band rather \
+             than as two rows a reader would take for two. Fragments outside \
+             the gel's resolving range are named as unplaceable instead of \
+             being drawn at the edge. Every enzyme given goes in ONE tube, so \
+             their cuts merge -- call again for a second lane. An intact \
+             circle yields no fragments at all and says so, rather than one \
+             band at the contour length. The mobility is modelled rather than \
+             measured, and the answer carries that caveat so a number taken \
+             from it is never mistaken for a measurement.",
+            vec![
+                ("path", "string", "Path to the file to digest"),
+                (
+                    "enzymes",
+                    "string",
+                    "Comma-separated enzyme names, all of them in one tube",
+                ),
+                (
+                    "agarose",
+                    "number",
+                    "Percent agarose, 0.3 to 4; default 1.0",
+                ),
+                ("ladder", "string", ladders.as_str()),
+                (
+                    "band_mm",
+                    "number",
+                    "How wide a band is, in millimetres; default 1.5. This is \
+                     the number that decides whether two fragments resolve.",
+                ),
+            ],
+            &["path", "enzymes"],
+        ),
+        tool(
+            "read_trace",
+            "What a Sanger chromatogram says on its own: the basecaller's \
+             sequence, how many of its calls are ambiguous, the mean Phred \
+             quality and the sample name the run recorded. Where a human has \
+             edited the trace that is reported, and THE MACHINE'S CALL IS WHAT \
+             COMES BACK -- an .ab1 can hold both, and returning one while \
+             saying nothing about the other is how a sequence nobody meant to \
+             be read gets read. A file that never carried quality values is \
+             distinguished from one whose values could not be read, because \
+             those say different things about how far to trust the bases. To \
+             check a read against a reference use `verify_clone`; this is the \
+             read by itself.",
+            vec![("path", "string", "Path to an .ab1 chromatogram")],
+            &["path"],
+        ),
+        tool(
             "methods",
             "The methods paragraph for an operation, with its limits — generated \
              from the parameters the code actually uses.",
@@ -658,6 +795,31 @@ fn flag_arg(a: &Value, key: &str) -> Result<Option<bool>, String> {
 /// `f64` no longer holds consecutive integers, so `{"min_aa": 1e19}` came back
 /// as "no ORF of 9223372036854775807 aa or more", naming a threshold the
 /// caller never sent.
+/// A real-valued argument the caller supplied, bounded, or `None`.
+///
+/// The bound is a **positive** test — `is_finite() && (lo..=hi).contains(&v)` —
+/// and never `!(v <= lo)`. NaN fails every comparison, so the negated form
+/// lets it through: `pl design --na nan` parsed, failed `NaN > 0.0`, and
+/// printed the 1 M salt number under a method line reading "0 mM Na+". The
+/// same shape of guard protects every numeric option in the CLI, and this is
+/// the server's copy of that rule.
+///
+/// Like [`whole_arg`], absent means the default while present-and-unreadable
+/// is a tool error, because `as_f64` returns `None` for both and a client that
+/// sends `{"agarose": "1.5"}` would otherwise silently get a 1.0% gel.
+fn real_arg(a: &Value, key: &str, lo: f64, hi: f64) -> Result<Option<f64>, String> {
+    let Some(v) = supplied(a, key) else {
+        return Ok(None);
+    };
+    let n = v
+        .as_f64()
+        .ok_or_else(|| format!("{key} must be a number, not {}", json::write(v)))?;
+    if !(n.is_finite() && (lo..=hi).contains(&n)) {
+        return Err(format!("{key} {}: expected {lo} to {hi}", json::write(v)));
+    }
+    Ok(Some(n))
+}
+
 fn whole_arg(a: &Value, key: &str) -> Result<Option<i64>, String> {
     // Past this a `f64` cannot name a particular integer.
     const EXACT: f64 = 9_007_199_254_740_992.0;
@@ -1263,14 +1425,19 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
                 return Ok(text_result(l.join("\n")));
             }
 
-            let (m, _report) = load(&text_arg(a, "path")?)?;
+            let (m, report) = load(&text_arg(a, "path")?)?;
             let id = whole_arg(a, "table")?.unwrap_or(1);
             let Some(code) = u8::try_from(id).ok().and_then(pl_core::translate::table) else {
                 return Err(format!("no NCBI code {id}"));
             };
             let seq = &m.seq[..];
             let c = pl_seqstat::compose::Composition::of(seq);
-            let mut l = vec![format!("{} bp", c.length)];
+            // The report was bound to `_report` here and this arm alone said
+            // nothing about a multi-record file, so a 3-record FASTA came back
+            // as "60 bp, GC 3.33%" -- a composition for record 1 presented as
+            // the composition of the file.
+            let mut l = first_record_only(&report);
+            l.push(format!("{} bp", c.length));
             for b in *b"ACGT" {
                 l.push(format!("{}: {}", b as char, c.count(b)));
             }
@@ -1788,7 +1955,22 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
             // constraints, the Tm model, the attrition tally and every warning
             // reach the caller as one block rather than being summarised here
             // into a second, shorter, drifting account of the same run.
-            let r = pl_design::design_molecule(&m, region, &c).map_err(|e| e.to_string())?;
+            let r = match pl_design::design_molecule(&m, region, &c) {
+                Ok(r) => r,
+                // A REFUSAL IS AN ANSWER, and it carries the same
+                // qualifications the success does. This was `map_err(|e|
+                // e.to_string())?`, and `?` leaves before the note below is
+                // added: "no primer meets these constraints", with its whole
+                // attrition tally, came back about a 3-record file having
+                // searched only record 1, with nothing saying so. The success
+                // path said so all along, which is the worst version -- the
+                // qualification appears exactly when the news is good.
+                Err(e) => {
+                    let mut lines = first_record_only(&report);
+                    lines.push(e.to_string());
+                    return Err(lines.join("\n"));
+                }
+            };
             let mut lines = first_record_only(&report);
             lines.push(r.text(&path));
             text_result(lines.join("\n"))
@@ -2009,6 +2191,341 @@ fn run(name: &str, a: &Value) -> Result<Value, String> {
                         .into(),
                 );
             }
+            text_result(lines.join("\n"))
+        }
+        "find_motif" => {
+            let path = text_arg(a, "path")?;
+            let (m, report) = load(&path)?;
+            // A search of nothing is not "no hits". The same distinction
+            // `digest` draws: a record declaring 5386 bp and shipping none
+            // would otherwise answer with a fact about the plasmid.
+            if m.seq.is_empty() {
+                return Err(format!("{path}: no bases to search"));
+            }
+            let pattern = text_arg(a, "motif")?;
+            let motif = pl_index::scan::Motif::new(&pattern)
+                .map_err(|e| format!("motif {pattern:?}: {e}"))?;
+            // THE TOPOLOGY COMES FROM THE FILE. Defaulting to linear here is
+            // the bug `pl find-motif` carried: a circular 42 bp record whose
+            // only EcoRI site spans bases 40,41,42,1,2,3 printed "no hits" at
+            // exit 0, while `pl info`, `pl digest` and `pl primers` on the
+            // same bytes all read it as a circle and all found the site. "No
+            // hits" has to mean searched-and-absent.
+            let circular = match text_arg(a, "topology")?.as_str() {
+                "" => m.topology.is_circular(),
+                "circular" => true,
+                "linear" => false,
+                other => return Err(format!("topology {other:?}: expected circular or linear")),
+            };
+            let row = pl_index::Row {
+                state: pl_index::State::Ok,
+                topology: if circular {
+                    pl_index::Topology::Circular
+                } else {
+                    pl_index::Topology::Linear
+                },
+                seq_off: 0,
+                seq_bases: m.seq.len() as u64,
+                length: m.seq.len() as u64,
+                ..Default::default()
+            };
+            let packed = pl_index::nibble::pack(&m.seq);
+            // Capped list, exact count. `find_in_row` returns every hit, and
+            // the only thing bounding the reply would then be this list —
+            // whereas the count is what makes "is this guide RNA target
+            // unique" answerable at all, and reporting 8 for a motif with 400
+            // sites would answer it wrongly.
+            let (hits, total) = pl_index::scan::find_in_row_capped(&motif, &packed, &row, SHOWN);
+            let mut lines = first_record_only(&report);
+            lines.push(format!(
+                "{}  --  {}, {}",
+                motif.describe(),
+                extent_of(&m),
+                if circular { "circular" } else { "linear" }
+            ));
+            if total == 0 {
+                lines.push("no hits".into());
+                return Ok(text_result(lines.join("\n")));
+            }
+            lines.push(format!("{total} hit(s){}", elided(total as usize, "first")));
+            for h in &hits {
+                let bases = pl_index::scan::hit_bases(&packed, &row, h, motif.len());
+                lines.push(format!(
+                    "  {}..{} {} {}{}",
+                    h.start,
+                    h.end,
+                    h.strand.as_str(),
+                    String::from_utf8_lossy(&bases),
+                    if h.wrapped {
+                        "   (wraps the origin)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            text_result(lines.join("\n"))
+        }
+        "primer_sites" => {
+            let path = text_arg(a, "path")?;
+            let (m, report) = load(&path)?;
+            if m.seq.is_empty() {
+                return Err(format!("{path}: no bases to anneal a primer to"));
+            }
+            let wanted = text_arg(a, "primers")?;
+            let primers: Vec<&str> = wanted
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            if primers.is_empty() {
+                return Err("primers: give at least one primer sequence".into());
+            }
+            let mut p = pl_primer::Params::default();
+            if let Some(n) = whole_arg(a, "seed")? {
+                // Bounded by the crate's own constants, not by two literals
+                // here. `pl primers` and the GUI's Primers tab already take
+                // them from `pl_primer::SEED_MIN`; a third independently
+                // written range over one engine parameter is how a surface
+                // comes to accept a seed the others refuse.
+                p.seed_len = usize::try_from(n)
+                    .ok()
+                    .filter(|v| (pl_primer::SEED_MIN..=pl_primer::SEED_MAX).contains(v))
+                    .ok_or_else(|| {
+                        format!(
+                            "seed {n}: expected {} to {}",
+                            pl_primer::SEED_MIN,
+                            pl_primer::SEED_MAX
+                        )
+                    })?;
+            }
+            p.seed_mismatch = flag_arg(a, "seed_mismatch")?.unwrap_or(false);
+            p.extend_mismatches = !flag_arg(a, "exact")?.unwrap_or(false);
+            let circular = m.topology.is_circular();
+            let mut lines = first_record_only(&report);
+            lines.push(format!(
+                "{}, {}",
+                extent_of(&m),
+                if circular { "circular" } else { "linear" }
+            ));
+            lines.push(format!(
+                "3'-anchored seed of {} bases, {}",
+                p.seed_len,
+                if p.seed_mismatch {
+                    "one mismatch allowed, never at the 3' base"
+                } else {
+                    "exact"
+                }
+            ));
+            for pr in &primers {
+                let bindings = pl_primer::find_bindings(pr.as_bytes(), &m.seq, circular, &p);
+                lines.push(format!(
+                    "{pr} ({} nt): {} site(s)",
+                    pr.len(),
+                    bindings.len()
+                ));
+                for b in bindings.iter().take(SHOWN) {
+                    lines.push(format!(
+                        "  {} {}..{} footprint {}{}{}{}",
+                        b.strand.as_str(),
+                        b.start,
+                        b.end,
+                        b.footprint_str(),
+                        if b.has_tail() {
+                            format!(", 5' tail {}", b.tail_str())
+                        } else {
+                            String::new()
+                        },
+                        match b.tm {
+                            Some(t) => format!(", Tm {t:.1} C over the footprint"),
+                            // Not a dash, and not an approximate number. A
+                            // footprint carrying a mismatch gets no
+                            // nearest-neighbour Tm because that model describes
+                            // a perfect duplex; its figure would come out too
+                            // high, which is wrong in the direction that kills
+                            // the reaction.
+                            None => ", no Tm: the footprint is not a perfect duplex".into(),
+                        },
+                        if b.mismatches.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {} mismatch(es)", b.mismatches.len())
+                        },
+                    ));
+                }
+                if bindings.len() > SHOWN {
+                    lines.push(format!(
+                        "  (first {SHOWN} of {} sites shown)",
+                        bindings.len()
+                    ));
+                }
+                // The headline number an assistant needs, stated as a
+                // judgement rather than left to be inferred from a row count.
+                if bindings.len() > 1 {
+                    lines.push(format!(
+                        "  {} sites: this primer is not specific to one place",
+                        bindings.len()
+                    ));
+                }
+            }
+            lines.push(
+                "Tm is over the annealed footprint only; a 5' tail never contributes to it".into(),
+            );
+            text_result(lines.join("\n"))
+        }
+        "simulate_gel" => {
+            let path = text_arg(a, "path")?;
+            let (m, report) = load(&path)?;
+            if m.seq.is_empty() {
+                return Err(format!("{path}: no bases to digest"));
+            }
+            let wanted = text_arg(a, "enzymes")?;
+            let names: Vec<&str> = wanted
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .collect();
+            if names.is_empty() {
+                return Err("enzymes: give at least one enzyme name".into());
+            }
+            // Every name resolved before anything is run, as `digest` does. A
+            // name the table does not hold contributes no cuts, and the lane
+            // would come back empty — a claim about the plasmid manufactured
+            // out of a typo, byte-identical to a true "this does not cut".
+            let unknown: Vec<&str> = names
+                .iter()
+                .copied()
+                .filter(|n| pl_enzymes::by_name(n).is_none())
+                .collect();
+            if !unknown.is_empty() {
+                return Err(format!(
+                    "no enzyme named {} in the built-in set of {}",
+                    unknown.join(", "),
+                    pl_enzymes::ENZYMES.len()
+                ));
+            }
+            let mut conditions = pl_gel::Conditions::default();
+            if let Some(v) = real_arg(a, "agarose", 0.3, 4.0)? {
+                conditions.agarose_percent = v;
+            }
+            if let Some(v) = real_arg(a, "band_mm", 0.1, 20.0)? {
+                conditions.band_mm = v;
+            }
+            let asked = text_arg(a, "ladder")?;
+            let name = if asked.is_empty() { "1kb" } else { &asked };
+            let ladder = pl_gel::ladder(name).ok_or_else(|| {
+                format!(
+                    "no ladder named {name:?}; the ones that ship are {}",
+                    pl_gel::LADDERS
+                        .iter()
+                        .map(|l| l.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+            // One tube: every enzyme's cuts merge. Running each separately and
+            // stacking the results is a different experiment.
+            let mut positions = Vec::new();
+            for n in &names {
+                let Some(e) = pl_enzymes::by_name(n) else {
+                    continue;
+                };
+                positions.extend(pl_enzymes::cut_positions(&m.seq, m.topology, e));
+            }
+            positions.sort_unstable();
+            positions.dedup();
+            let lane = names.join("+");
+            let mut lines = first_record_only(&report);
+            lines.push(format!(
+                "{}, {}   {}% agarose, {} ladder, lane {lane}",
+                extent_of(&m),
+                m.topology.as_str(),
+                conditions.agarose_percent,
+                ladder.name
+            ));
+            // An intact circle is NOT one fragment of the contour length. The
+            // rule lives in `pl_gel` because `pl gel` once printed `34.1 mm
+            // 3180` and drew a band for an enzyme with no site in the plasmid.
+            if pl_gel::uncut_circle(positions.len(), m.topology.is_circular()) {
+                lines.push(pl_gel::uncut_circle_note(&lane));
+                return Ok(text_result(lines.join("\n")));
+            }
+            let frags = pl_enzymes::fragments_from_cuts(&positions, m.len(), m.topology);
+            let sim = pl_gel::Gel::modelled(conditions).run(&frags);
+            if positions.is_empty() {
+                lines.push("none of these enzymes cuts this molecule".into());
+            }
+            for g in &sim.groups {
+                lines.push(format!(
+                    "  {:>6.1} mm  {}{}",
+                    g.mm,
+                    g.label(),
+                    if g.is_merged() {
+                        "   one band -- these will not separate"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            for bp in sim.too_large() {
+                lines.push(format!(
+                    "      --      {bp}   too large for this gel to place"
+                ));
+            }
+            for bp in sim.too_small() {
+                lines.push(format!(
+                    "      --      {bp}   too small for this gel to place"
+                ));
+            }
+            let merged: usize = sim.merged().iter().map(|g| g.sizes.len()).sum();
+            if merged > 0 {
+                lines.push(format!(
+                    "{merged} fragment(s) hide in {} band(s): a reader counting bands will not count fragments",
+                    sim.merged().len()
+                ));
+            }
+            // The caveat travels with the number. A modelled millimetre that
+            // crosses this boundary with nothing saying it is modelled is a
+            // figure somebody will size an unknown band against, and there is
+            // no terminal beside it to check.
+            lines.push(sim.caveat());
+            text_result(lines.join("\n"))
+        }
+        "read_trace" => {
+            let path = text_arg(a, "path")?;
+            let data = read_bytes(&path)?;
+            let t = pl_abif::parse(&data).map_err(|e| format!("{path}: {e}"))?;
+            let mut lines = vec![format!(
+                "{} base(s), {} ambiguous, {}",
+                t.sequence.len(),
+                t.ambiguous(),
+                // `None` is NO NUMBER, and the file decides which of the two
+                // things that means. The sentence is `pl_sanger`'s, so this
+                // tool, `pl trace`, `pl sanger`, `verify_clone` and the GUI's
+                // Reads panel all say the same thing about the same bytes.
+                match t.mean_quality() {
+                    Some(q) => format!("mean quality {q:.1}"),
+                    None => pl_sanger::quality_absence(t.quality_was_dropped()).to_string(),
+                }
+            )];
+            if !t.sample_name.is_empty() {
+                lines.push(format!("sample {}", t.sample_name));
+            }
+            // A human's correction is a fact the file carries, and it differs
+            // from the machine's call in most real traces. Returning one and
+            // saying nothing about the other is how a sequence nobody meant to
+            // be read gets read.
+            match (t.edited(), t.edit_distance()) {
+                (true, Some(n)) => lines.push(format!(
+                    "a human edited {n} base(s); the sequence below is the machine's call"
+                )),
+                (true, None) => lines.push(
+                    "a human's version differs in length from the machine's; the sequence \
+                     below is the machine's call"
+                        .into(),
+                ),
+                _ => {}
+            }
+            lines.push(String::from_utf8_lossy(&t.sequence).to_string());
             text_result(lines.join("\n"))
         }
         "methods" => match pl_doc::topic(&text_arg(a, "topic")?) {
@@ -2270,7 +2787,20 @@ FEATURES             Location/Qualifiers
     /// `PBAS2` is the only tag `parse` requires -- `PCON2` is optional by
     /// design, which is the case the `quality` argument covers.
     fn minimal_ab1(calls: &[u8], quality: Option<&[u8]>) -> Vec<u8> {
+        ab1(calls, quality, None)
+    }
+
+    /// The same, plus a human's `PBAS1` when one is wanted.
+    ///
+    /// `pl_abif` reads the edited call list from `PBAS1` and the machine's from
+    /// `PBAS2`, so a trace that has been corrected needs both tags; `edited`
+    /// adds the first. Kept as one builder rather than two so there is one
+    /// place that knows the ABIF directory layout.
+    fn ab1(calls: &[u8], quality: Option<&[u8]>, edited: Option<&[u8]>) -> Vec<u8> {
         let mut entries: Vec<(&[u8; 4], i32, &[u8])> = vec![(b"PBAS", 2, calls)];
+        if let Some(e) = edited {
+            entries.push((b"PBAS", 1, e));
+        }
         if let Some(q) = quality {
             entries.push((b"PCON", 2, q));
         }
@@ -3042,8 +3572,27 @@ FEATURES             Location/Qualifiers
         // The page spells the count out twice in prose, where no table keeps it
         // honest.
         const WORDS: &[&str] = &[
-            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve",
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+            "twenty",
         ];
         let word = WORDS
             .get(real.len())
@@ -3723,23 +4272,60 @@ FEATURES             Location/Qualifiers
         // `load_with_report` returns the report and the shared closure bound it
         // to `_`, so every path tool answered about record 1 as though it were
         // the file. "EcoRI: 1 cut(s)" is true of record 1 and false of the file
-        // — record 2 has three sites — and an assistant relayed "EcoRI is a
+        // -- record 2 has three sites -- and an assistant relayed "EcoRI is a
         // single cutter in this plasmid". The CLI prints the count on every one
         // of the matching verbs.
+        //
+        // THE LIST IS DERIVED, not written out. It was written out, and it
+        // stopped at the five tools that existed the day it was written:
+        // `sequence_statistics` arrived later, bound its report to `_report`,
+        // and answered about record 1 silently -- this very bug, reintroduced
+        // in a tool whose name this test did not hold, while the test went on
+        // passing and claiming in its own name to cover every tool. It now
+        // walks `tool_list()`, so a path tool added tomorrow is either covered
+        // or named as uncovered.
         let path = three_records();
-        for (tool, args) in [
-            ("read_molecule", vec![]),
-            ("digest", vec![("enzymes", s("EcoRI"))]),
-            ("checksum", vec![]),
-            ("open_reading_frames", vec![("min_aa", Value::Number(1.0))]),
-            ("annotate", vec![]),
-        ] {
+        for decl in tool_list() {
+            let name = decl
+                .get("name")
+                .and_then(Value::as_str)
+                .expect("every tool is declared with a name")
+                .to_string();
+            let takes_path = decl
+                .get("inputSchema")
+                .and_then(|s| s.get("properties"))
+                .and_then(|p| p.get("path"))
+                .is_some();
+            if !takes_path {
+                continue;
+            }
+            // What each one needs BESIDES `path` to get far enough to answer.
+            let extra: Vec<(&str, Value)> = match name.as_str() {
+                "read_molecule" | "checksum" | "annotate" | "sequence_statistics" => vec![],
+                "digest" | "simulate_gel" => vec![("enzymes", s("EcoRI"))],
+                "open_reading_frames" => vec![("min_aa", Value::Number(1.0))],
+                "find_motif" => vec![("motif", s("GAATTC"))],
+                "primer_sites" => vec![("primers", s("GAATTCAAAAAAAAAAAAAA"))],
+                "design_primers" => vec![("region", s("10..40"))],
+                // An .ab1 holds ONE trace. There is no record count to carry
+                // because `load_with_report` never runs for it -- this tool
+                // reads its bytes with `pl_abif::parse`. The exemption is
+                // written here rather than left as an absence so that it has to
+                // be re-justified if that ever changes.
+                "read_trace" => continue,
+                other => panic!(
+                    "{other} takes a `path` and this test does not know how to drive it. \
+                     Add it above -- or, if it reads something other than a sequence file, \
+                     exempt it and say why. Leaving it out is how `sequence_statistics` \
+                     went three releases answering about record 1 in silence."
+                ),
+            };
             let mut all = vec![("path", s(path.clone()))];
-            all.extend(args);
-            let text = call_tool(tool, all);
+            all.extend(extra);
+            let text = call_tool(&name, all);
             assert!(
                 text.contains("this file holds 3 records"),
-                "{tool} answered about record 1 as though it were the file: {text}"
+                "{name} answered about record 1 as though it were the file: {text}"
             );
         }
         // And the digest answer it qualifies is still the record-1 one.
@@ -3952,5 +4538,266 @@ FEATURES             Location/Qualifiers
         );
         assert!(!text.contains("lap"), "{text}");
         assert!(text.contains("15 bp"), "4 aa and a stop: {text}");
+    }
+    // ---- find_motif ------------------------------------------------------
+
+    /// PROVEN TO FAIL: with `"" => false` in place of `m.topology.is_circular()`
+    /// in the `find_motif` arm — `a site that wraps the origin was not found:
+    /// GAATTC (6 bp, palindromic) — both strands  --  46 bp circular, linear`
+    /// then `no hits`. Note what the header says in that transcript: the file
+    /// is circular and the search was linear.
+    #[test]
+    fn a_motif_spanning_the_origin_of_a_circle_is_found() {
+        // The site is at 46,1,2,3,4,5: the G is the last base of the circle and
+        // AATTC are the first five. A linear reading of these same bytes finds
+        // nothing, and `no hits` is then a false statement about the plasmid
+        // rather than a true one about the search. Every other verb on this
+        // file reads the LOCUS line's `circular`; so must this.
+        let seq = format!("AATTC{}G", "T".repeat(40));
+        let path = circular_gb("wrapped", &seq);
+        let text = call_tool(
+            "find_motif",
+            vec![("path", s(path.clone())), ("motif", s("GAATTC"))],
+        );
+        assert!(
+            text.contains("1 hit(s)"),
+            "a site that wraps the origin was not found: {text}"
+        );
+        assert!(text.contains("wraps the origin"), "{text}");
+        // And the override is honoured in the direction that hides it, so a
+        // caller who genuinely wants the linear reading can ask for it.
+        let linear = call_tool(
+            "find_motif",
+            vec![
+                ("path", s(path)),
+                ("motif", s("GAATTC")),
+                ("topology", s("linear")),
+            ],
+        );
+        assert!(linear.contains("no hits"), "{linear}");
+    }
+
+    /// PROVEN TO FAIL: with `let total = hits.len() as u64;` after the capped
+    /// search — `the count was the length of the shown list, not the number of
+    /// hits: A (1 bp, not palindromic) — both strands  --  40 bp circular,
+    /// circular` then `8 hit(s)`, for a sequence with forty.
+    #[test]
+    fn the_hit_count_is_the_whole_count_and_not_the_length_of_the_shown_list() {
+        // "Is this guide RNA target unique" is answered by the COUNT, and the
+        // list is capped at eight. A count taken from the capped list answers
+        // "unique?" with the cap, which is the one number guaranteed not to be
+        // the truth. `find_in_row_capped` visits every start whatever the cap,
+        // so the number costs nothing.
+        let path = circular_gb("many", &"A".repeat(40));
+        let text = call_tool("find_motif", vec![("path", s(path)), ("motif", s("A"))]);
+        assert!(
+            text.contains("40 hit(s)"),
+            "the count was the length of the shown list, not the number of hits: {text}"
+        );
+        assert!(
+            text.contains("first 8 of 40 shown"),
+            "the cap did not say it was a cap: {text}"
+        );
+    }
+
+    // ---- primer_sites ----------------------------------------------------
+
+    /// PROVEN TO FAIL: with the clause behind `bindings.len() > 1` — `two
+    /// binding sites were listed without being called what they are: 60 bp
+    /// linear, linear` then the two rows, and nothing naming them a problem.
+    #[test]
+    fn a_primer_binding_in_two_places_is_reported_as_not_specific() {
+        // Two sites is the finding, and it does not survive being left for the
+        // reader to infer from a row count: an assistant that reports a Tm and
+        // a footprint for "the" site has answered a question about a primer
+        // that has no one site.
+        let arm = "ACGTACGTTGCAGTCAGTCA";
+        let seq = format!("{arm}{}{arm}", "T".repeat(20));
+        let path = fixture("twice.fa", &format!(">twice\n{seq}\n"));
+        let text = call_tool("primer_sites", vec![("path", s(path)), ("primers", s(arm))]);
+        assert!(text.contains("2 site(s)"), "{text}");
+        assert!(
+            text.contains("not specific to one place"),
+            "two binding sites were listed without being called what they are: {text}"
+        );
+    }
+
+    /// PROVEN TO FAIL: with `None => ", Tm -".into()` — `an imperfect
+    /// footprint was given a bare dash where the reason belongs: 65 bp linear,
+    /// linear` then a row reading `Tm -` beside `1 mismatch(es)`.
+    #[test]
+    fn a_mismatched_footprint_gets_no_tm_and_says_why() {
+        // `Binding::tm` is `None` for a footprint carrying a mismatch because
+        // the nearest-neighbour model describes a perfect duplex; its number
+        // would come out too high, which is wrong in the direction that kills
+        // the reaction. A dash says "we did not compute one" and leaves the
+        // reader to assume rounding or a missing feature.
+        let site = "ACGTACGTTGCAGTCAGTCAGGTAC";
+        let path = fixture(
+            "mism.fa",
+            &format!(">mism\n{}{site}{}\n", "T".repeat(20), "T".repeat(20)),
+        );
+        // One base changed, eighth from the 5' end: the 3' seed is untouched so
+        // the primer still anneals, and the footprint extends 5' through the
+        // mismatch.
+        let mut primer: Vec<u8> = site.bytes().collect();
+        primer[7] = if primer[7] == b'A' { b'C' } else { b'A' };
+        let primer = String::from_utf8(primer).expect("ascii");
+        let text = call_tool(
+            "primer_sites",
+            vec![("path", s(path)), ("primers", s(primer))],
+        );
+        assert!(
+            text.contains("mismatch(es)"),
+            "the mismatch was not reported: {text}"
+        );
+        assert!(
+            text.contains("no Tm: the footprint is not a perfect duplex"),
+            "an imperfect footprint was given a bare dash where the reason belongs: {text}"
+        );
+    }
+
+    // ---- simulate_gel ----------------------------------------------------
+
+    /// PROVEN TO FAIL: with `if false` in place of `if g.is_merged()` — `two
+    /// fragments a reader cannot tell apart were listed as if they were two
+    /// bands: ... lane EcoRI` then `58.8 mm  998/1002` with nothing saying
+    /// those are one band.
+    #[test]
+    fn fragments_that_co_migrate_are_reported_as_one_band() {
+        // THE REASON THE TOOL EXISTS. 998 bp and 1002 bp are two rows in a
+        // digest table and one band in a tube; a diagnostic digest chosen off
+        // the table is then unreadable at the bench. The merged group is the
+        // finding, not a formatting detail.
+        let seq = format!("{}GAATTC{}", "A".repeat(997), "A".repeat(997));
+        let path = fixture("halves.fa", &format!(">halves\n{seq}\n"));
+        let text = call_tool(
+            "simulate_gel",
+            vec![("path", s(path)), ("enzymes", s("EcoRI"))],
+        );
+        assert!(
+            text.contains("one band -- these will not separate"),
+            "two fragments a reader cannot tell apart were listed as if they were two bands: {text}"
+        );
+        assert!(
+            text.contains("hide in 1 band(s)"),
+            "the count of hidden fragments is the number a band-counter needs: {text}"
+        );
+    }
+
+    /// PROVEN TO FAIL: with `if false` in place of the `uncut_circle` guard —
+    /// `an enzyme with no site in this plasmid was given a band: 3000 bp
+    /// circular, circular   1% agarose, 1kb ladder, lane PacI` then
+    /// `35.3 mm  3000`. The fixture is 3000 bp on purpose: at 300 bp the
+    /// phantom band fell outside the gel's resolving range and was filtered
+    /// out as too small, so the assertion that matters never fired and the
+    /// test passed for the wrong reason.
+    #[test]
+    fn an_enzyme_that_does_not_cut_a_circle_gives_no_band_at_all() {
+        // `fragments_from_cuts(&[], len, Circular)` returns one fragment of the
+        // contour length, so an enzyme with no site drew a band — and an uncut
+        // plasmid is supercoiled and does not run at its contour length
+        // anyway. `pl gel` printed `34.1 mm 3180` for exactly this before the
+        // rule moved into `pl_gel`.
+        let path = circular_gb("nosite", &"GGCCGGCCGGCC".repeat(250));
+        let text = call_tool(
+            "simulate_gel",
+            vec![("path", s(path)), ("enzymes", s("PacI"))],
+        );
+        assert!(
+            !text.contains(" mm  "),
+            "an enzyme with no site in this plasmid was given a band: {text}"
+        );
+        assert!(text.contains("does not cut this molecule"), "{text}");
+        assert!(text.contains("supercoiling is not modelled"), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with `if false` in place of `if !unknown.is_empty()` —
+    /// `a mistyped enzyme came back as a statement about the plasmid: 800 bp
+    /// linear, linear   1% agarose, 1kb ladder, lane EcoRI+Bogus` then `none
+    /// of these enzymes cuts this molecule`, which is false of EcoRI here.
+    #[test]
+    fn an_unknown_enzyme_is_refused_rather_than_quietly_adding_no_cuts() {
+        // A name the table does not hold contributes no cut positions, and an
+        // empty lane is byte-identical to a true "this does not cut". DpnI is
+        // the case that bites: it is the standard post-PCR template-removal
+        // step and it is not in the built-in set.
+        let path = fixture("plain.fa", &format!(">plain\n{}\n", "ACGT".repeat(200)));
+        let (text, failed) = call_tool_full(
+            "simulate_gel",
+            vec![("path", s(path)), ("enzymes", s("EcoRI,Bogus"))],
+        );
+        assert!(
+            failed,
+            "a mistyped enzyme came back as a statement about the plasmid: {text}"
+        );
+        assert!(text.contains("no enzyme named Bogus"), "{text}");
+    }
+
+    /// PROVEN TO FAIL: with `let _ = sim.caveat();` in place of the push — `a
+    /// modelled millimetre crossed the process boundary with nothing saying it
+    /// was modelled: 1706 bp linear, linear   1% agarose, 1kb ladder, lane
+    /// EcoRI` then `54.8 mm  1205` and nothing else.
+    #[test]
+    fn the_answer_says_the_positions_are_modelled_rather_than_measured() {
+        // There is no terminal beside this reply to check against, so a number
+        // that leaves here unqualified is one somebody will size an unknown
+        // band off.
+        let seq = format!("{}GAATTC{}", "A".repeat(500), "A".repeat(1200));
+        let path = fixture("caveat.fa", &format!(">caveat\n{seq}\n"));
+        let text = call_tool(
+            "simulate_gel",
+            vec![("path", s(path)), ("enzymes", s("EcoRI"))],
+        );
+        assert!(
+            text.contains("not measured"),
+            "a modelled millimetre crossed the process boundary with nothing saying it was modelled: {text}"
+        );
+        assert!(text.contains("not good enough"), "{text}");
+    }
+
+    // ---- read_trace ------------------------------------------------------
+
+    /// PROVEN TO FAIL: with `match (false, t.edit_distance())` — `a trace a
+    /// human had corrected came back as though the machine and the human
+    /// agreed: 27 base(s), 0 ambiguous, mean quality 40.0` then the bases,
+    /// with no line between them.
+    #[test]
+    fn an_edited_trace_says_so_and_returns_the_machine_call() {
+        // An .ab1 can hold both call lists. Returning one while saying nothing
+        // about the other is how a sequence nobody meant to be read gets read
+        // — and which one is returned has to be stated, because the two differ
+        // in most real traces.
+        let machine = b"ACGTACGTACGTACGTACGTACGTACG";
+        let human = b"ACGTACGTACGTACGTACGTACGTACA";
+        let path = binary_fixture("edited.ab1", &ab1(machine, Some(&[40u8; 27]), Some(human)));
+        let text = call_tool("read_trace", vec![("path", s(path))]);
+        assert!(
+            text.contains("a human edited 1 base(s)"),
+            "a trace a human had corrected came back as though the machine and the human agreed: {text}"
+        );
+        assert!(text.contains("the machine's call"), "{text}");
+        assert!(
+            text.contains(std::str::from_utf8(machine).expect("ascii")),
+            "the sequence returned was not the machine's: {text}"
+        );
+    }
+
+    /// PROVEN TO FAIL: with `None => "mean quality 0.0".to_string()` — `a file
+    /// with no quality values was given a mean of 0.0: 27 base(s), 0
+    /// ambiguous, mean quality 0.0` then the bases.
+    #[test]
+    fn a_trace_with_no_quality_values_says_so_instead_of_reporting_a_mean() {
+        // `None` is NO NUMBER. A mean of 0.0 is a claim that every base was
+        // called at the worst possible confidence, which is the opposite of
+        // "we do not know".
+        let calls = b"ACGTACGTACGTACGTACGTACGTACG";
+        let path = binary_fixture("bare.ab1", &minimal_ab1(calls, None));
+        let text = call_tool("read_trace", vec![("path", s(path))]);
+        assert!(
+            text.contains("no quality values in this file"),
+            "a file with no quality values was given a mean of 0.0: {text}"
+        );
+        assert!(!text.contains("mean quality"), "{text}");
     }
 }

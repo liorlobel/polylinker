@@ -1,6 +1,6 @@
 # Connecting an assistant
 
-`bins/pl-mcp` is an MCP server: twelve read-only tools over JSON-RPC on stdin and
+`bins/pl-mcp` is an MCP server: sixteen read-only tools over JSON-RPC on stdin and
 stdout, so an assistant can ask questions about a plasmid on your disk. It has
 no dependencies, like the crates behind it, and **no tool in it writes
 anything** — `no_tool_can_write_anything` in `bins/pl-mcp/src/main.rs` holds it
@@ -72,6 +72,8 @@ It reads the files whose paths it is given and nothing else.
 | `read_molecule` | Length, topology, GC, how many features, what format the file was. |
 | `annotate` | Which known features are in it — as proposals to check against a cited accession, and only rows a named curator signed off unless `include_proposed` is set. |
 | `digest` | Where named enzymes cut and what fragments come out, both strands, across the origin of a circular molecule. |
+| `find_motif` | Where a sequence occurs, on both strands, IUPAC degenerate codes allowed — so it answers for any site you can write down, where `digest` knows only the enzymes it ships. A site spanning the origin of a circular molecule is found, not missed. |
+| `simulate_gel` | Will the digest be readable? Where each band lands against a ladder, and **which fragments share a band** — two fragments a few hundred bp apart at 6 kb are one band in the tube and two rows in a table. Modelled, not measured, and it says so. |
 | `open_reading_frames` | ORFs in six frames, under any of the 27 NCBI genetic codes. |
 | `sequence_statistics` | Base composition, GC, codon usage with RSCU, repeats that make a construct hard to synthesise — and for a residue chain, mass, pI, extinction at 280 nm, GRAVY and the instability index. Every figure carries what it was computed from. |
 | `compare_molecules` | What changed between two files, as whole events rather than one row per base, and what each change does to the protein. Rotation is reported as a different origin, not as every base changed. |
@@ -79,6 +81,8 @@ It reads the files whose paths it is given and nothing else.
 | `plan_mutation` | The inverse: given the protein change you want, which DNA change makes it — every codon the code allows, what each costs in bases, how often the molecule's own CDSs use it, and a silent companion edit that makes a unique restriction site so clones can be screened by digest. |
 | `melting_temperature` | Nearest-neighbour Tm for one oligo or a list of them. |
 | `design_primers` | Picks a PCR primer pair for a region: footprint Tm, amplicon length, an annealing temperature per polymerase, and an off-target scan of the template. A refusal carries the attrition tally rather than an empty list. |
+| `primer_sites` | Where a primer you already have anneals: strand, span, the annealed footprint, any 5' tail, mismatches, and Tm over the footprint only. More than one site is called out as such. |
+| `read_trace` | What an `.ab1` says on its own — bases, ambiguous calls, mean Phred, sample name — and whether a human edited it, in which case the machine's call is what comes back. |
 | `checksum` | SEGUID v2. `cdseguid` for a circular molecule, the same however it was rotated and whichever strand came first. |
 | `methods` | The methods paragraph for an operation, with its limits, generated from the parameters the code actually uses. Twelve topics: `tm`, `digest`, `gel`, `orfs`, `sanger`, `annotate`, `checksum`, `goldengate`, `cloning`, `primers`, `design`, `map`. |
 
@@ -87,7 +91,7 @@ It reads the files whose paths it is given and nothing else.
 The point is not that an assistant can run `digest`. It is that the questions a
 cloning project actually generates are questions you would otherwise answer by
 opening a file in a viewer, reading numbers off it, and typing them somewhere
-else — and that an assistant with these twelve tools can answer several of them in
+else — and that an assistant with these sixteen tools can answer several of them in
 one pass without any of those numbers being retyped or remembered.
 
 **Did my clone come back right?** Two tools answer this from different inputs.
@@ -144,9 +148,16 @@ sentence describes the computation that actually ran.
   substitute for a search against the host. Its Tm window is also on the
   model's 50 mM Na+ scale, about 5 C below an ordinary PCR buffer, so the
   numbers compare to each other rather than to a thermocycler.
-- **No primer *binding site* search.** `design_primers` picks a pair; `pl
-  primers`, which reports where an oligo you already have anneals, is still
-  CLI-only.
+- **`simulate_gel` models mobility, it does not measure it.** Migration is
+  taken as linear in log10(length) across the published resolving range: good
+  enough to say whether two fragments will separate, not good enough to size an
+  unknown band, and every answer carries that sentence. Supercoiling is not
+  modelled either, which is why an uncut circular plasmid comes back with no
+  band at all rather than one at its contour length.
+- **`find_motif` searches one file, not a library.** `pl find`, which queries an
+  index built over a whole folder, is still CLI-only — it needs an index written
+  to disk first, so it does not fit the one-path-per-call shape the rest of
+  these share.
 - **The protocol revision is `2024-11-05`**, the first one published, pinned at
   `bins/pl-mcp/src/main.rs`. Clients negotiate and current ones accept it. It
   has not been tested against a client that refuses it, and that constant is the
@@ -166,7 +177,7 @@ printf '%s\n' \
 
 On the 0.17.0 build the first reply is
 `{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"polylinker","version":"0.17.0"}}`
-and the second lists twelve tools. Nothing is written to stderr and the exit status
+and the second lists sixteen tools. Nothing is written to stderr and the exit status
 is 0. If your client shows the server as failed, run those three lines first: a
 reply here and a failure there is a client configuration problem, not a server
 one.
