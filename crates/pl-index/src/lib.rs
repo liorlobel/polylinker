@@ -197,6 +197,40 @@ pub enum State {
 }
 
 impl State {
+    /// Every state, in the order a summary should list them.
+    ///
+    /// Hand-maintained, and this comment is the only honest thing to say about
+    /// that: an array literal cannot be exhaustiveness-checked the way a
+    /// `match` can, so adding a variant and forgetting it here compiles. What
+    /// that costs is bounded and visible rather than silent — the places that
+    /// offer the names (`pl find --state`, the `search_library` MCP schema)
+    /// stop offering the new one, so it becomes unaskable, never
+    /// quietly-wrong — and `every_state_and_topology_round_trips_through_its_name`
+    /// walks this list, so the names it does carry stay checked.
+    ///
+    /// It exists because the list was written out twice already: once in that
+    /// test and once in every caller that wanted to print the choices, and
+    /// prose restated in two places drifts invisibly.
+    pub const ALL: [State; 8] = [
+        State::Ok,
+        State::NoBases,
+        State::AnnotationTrack,
+        State::NotASequenceFile,
+        State::Unreadable,
+        State::NotDownloaded,
+        State::TooLarge,
+        State::SuspectParse,
+    ];
+
+    /// The states, comma-separated, for an error message or a schema.
+    pub fn names() -> String {
+        State::ALL
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             State::Ok => "ok",
@@ -291,18 +325,17 @@ mod tests {
     fn every_state_and_topology_round_trips_through_its_name() {
         // The names are the on-disk spelling. A silent rename would make old
         // indexes parse into the wrong bucket rather than fail.
-        for s in [
-            State::Ok,
-            State::NoBases,
-            State::AnnotationTrack,
-            State::NotASequenceFile,
-            State::Unreadable,
-            State::NotDownloaded,
-            State::TooLarge,
-            State::SuspectParse,
-        ] {
+        for s in State::ALL {
             assert_eq!(State::from_name(s.as_str()), Some(s));
         }
+        // No duplicates: a copy-paste in `ALL` would make `names()` offer the
+        // same state twice and would let the round-trip above pass while a
+        // real variant went unlisted.
+        let mut names: Vec<&str> = State::ALL.iter().map(|s| s.as_str()).collect();
+        names.sort_unstable();
+        let listed = names.len();
+        names.dedup();
+        assert_eq!(names.len(), listed, "State::ALL lists a state twice");
         for t in [Topology::Circular, Topology::Linear, Topology::Undeclared] {
             assert_eq!(Topology::from_name(t.as_str()), Some(t));
         }

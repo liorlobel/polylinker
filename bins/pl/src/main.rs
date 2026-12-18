@@ -3065,10 +3065,16 @@ fn cmd_find(args: &[String]) -> Result<(), String> {
             None => None,
         },
         state: match a.get("state") {
-            Some(s) => Some(
-                pl_index::State::from_name(s)
-                    .ok_or_else(|| format!("--state {s:?}: not a known state"))?,
-            ),
+            Some(s) => Some(pl_index::State::from_name(s).ok_or_else(|| {
+                // Generated from `State::ALL`, not written out: the old
+                // message named no state at all, so the one thing a
+                // mistyped `--state` needed -- which spellings exist --
+                // was the one thing it withheld.
+                format!(
+                    "--state {s:?}: expected one of {}",
+                    pl_index::State::names()
+                )
+            })?),
             None => None,
         },
         min_len,
