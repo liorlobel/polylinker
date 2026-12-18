@@ -25,3 +25,6 @@ pl-mutate.workspace = true
 pl-seqstat.workspace = true
 pl-design.workspace = true
 pl-abif.workspace = true
+pl-primer.workspace = true
+pl-gel.workspace = true
+pl-index.workspace = true

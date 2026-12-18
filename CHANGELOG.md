@@ -25,6 +25,43 @@ which.
 
 ## [Unreleased]
 
+### Added
+
+- **Four more MCP tools: `find_motif`, `primer_sites`, `simulate_gel` and
+  `read_trace`.** Sixteen now, from twelve. `find_motif` answers for any site
+  you can write down — IUPAC degenerate codes, both strands, and a site
+  spanning the origin of a circle is found rather than missed — where `digest`
+  knows only the enzymes it ships. `primer_sites` says where a primer you
+  already have anneals, with Tm over the annealed footprint only and more than
+  one site called out as not specific; it closes the gap `docs/MCP.md` used to
+  list as a limitation. `simulate_gel` says whether a digest will be *readable*:
+  where each band lands against a ladder and, the point of it, which fragments
+  share a band, because two fragments a few hundred bp apart at 6 kb are two
+  rows in a table and one band in the tube. `read_trace` reads an `.ab1` on its
+  own and says when a human edited it, returning the machine's call. The server
+  still has no external dependencies: the three crates added to it
+  (`pl-primer`, `pl-gel`, `pl-index`) are workspace members whose own trees are
+  workspace members too.
+
+### Fixed
+
+- **`sequence_statistics` answered about record 1 of a multi-record file as
+  though it were the file.** It bound the load report to `_report` and was the
+  one path tool that never emitted the note, so a three-record FASTA came back
+  as `60 bp, GC 3.33%` — a composition for the first record presented as the
+  composition of the file. Shipped that way since the tool was added.
+- **`design_primers` dropped the same note on its refusal path.** The success
+  path carried it and `?` left before it was added, so `no primer meets these
+  constraints`, with its whole attrition tally, came back about a multi-record
+  file having searched only the first record — the qualification appearing
+  exactly when the news was good.
+- **The guard test that was meant to catch both could not.** Its list of tools
+  was written out by hand and stopped at the five that existed the day it was
+  written, while its name claimed every tool; the two bugs above are tools it
+  did not name. It now walks `tool_list()`, so a path tool added later is
+  either covered or named as uncovered, and `read_trace` is exempted in the
+  source with its reason rather than by being absent.
+
 ## [0.17.0] - 2026-12-17
 
 ### Added
