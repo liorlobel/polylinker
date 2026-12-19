@@ -13,24 +13,24 @@
 //! `Contents/Resources/Polylinker.icns` — eleven PNGs, up to 1024 px, from
 //! `icon/build-icns.py` — and then, one frame later, something else. That
 //! something was eframe: `AppTitleIconSetter::update` runs from `pre_update`
-//! on every frame until it succeeds (eframe-0.35.0/src/native/
-//! epi_integration.rs:260), and on macOS `set_title_and_icon_mac` builds one
+//! on every frame until it succeeds (eframe-0.38.1/src/native/
+//! epi_integration.rs:328), and on macOS `set_title_and_icon_mac` builds one
 //! `NSBitmapImageRep` from the pixels `with_icon` was given, wraps it in an
 //! `NSImage` of exactly that size and calls `setApplicationIconImage:`
-//! (app_icon.rs:247-274). The pixels were `main.rs`'s 64 px window icon, so
+//! (app_icon.rs:203-274). The pixels were `main.rs`'s 64 px window icon, so
 //! the Dock's 1024 px drawing became a 64 px bitmap scaled up, and the tile
 //! visibly changed after launch. The same swap reaches the ⌘Tab switcher and
 //! the About panel; Finder keeps reading the `.icns` and never showed it.
 //!
 //! eframe's off switch is `IconData::default()`, and it is documented as one
-//! (eframe-0.35.0/src/epi.rs:295-296; egui-0.35.0/src/viewport.rs:433):
+//! (eframe-0.38.1/src/epi.rs:331; egui-0.38.1/src/viewport.rs:438):
 //! `AppTitleIconSetter::new` turns exactly that value into `None`
-//! (app_icon.rs:17-21), `set_title_and_icon_mac` then leaves the icon alone
+//! (app_icon.rs:16-21), `set_title_and_icon_mac` then leaves the icon alone
 //! and still retitles the first menu — ours, already called "Polylinker" —
 //! and egui-winit's `to_winit_icon` returns `None` for an empty icon with no
-//! warning (egui-winit-0.35.0/src/lib.rs:2165). Leaving the icon out of
+//! warning (egui-winit-0.38.1/src/lib.rs:2493). Leaving the icon out of
 //! `NativeOptions` altogether is NOT the off switch: that is the egui logo
-//! (epi_integration.rs:200-204), which is how this binary got its own icon in
+//! (epi_integration.rs:515), which is how this binary got its own icon in
 //! the first place.
 //!
 //! So `startup_icon` hands eframe that value when, and only when,

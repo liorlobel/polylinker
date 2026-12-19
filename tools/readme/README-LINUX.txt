@@ -64,7 +64,7 @@ EITHER direction.
 
 There is no build for anything older than 2.28 and this file is not going to
 pretend otherwise. On such a machine, build from source -- the toolchain
-requirement is Rust 1.92, the repository is at
+requirement is Rust 1.95, the repository is at
 github.com/liorlobel/polylinker, and the README there lists the build
 dependencies. `pl` and `pl-mcp` are pure Rust and build with no system
 libraries at all.

@@ -433,8 +433,12 @@ pub fn visuals(dark: bool) -> Visuals {
         // **THE ONE PORTED COLOUR THAT FAILED AA AND HAD TO MOVE.** The source
         // design's light faint is `rgb(241, 243, 246)`, and this is not a
         // decorative surface here: `featedit.rs:1271` and `:1521` build
-        // `Grid::striped(true)`, egui 0.35 `grid.rs:493` fills every other row
-        // with exactly this colour, and `featedit.rs:1278` draws that row's
+        // `Grid::striped(true)`, egui 0.38 fills every other row with exactly
+        // this colour (`grid.rs:590-593` paints `visuals.grid_stripe_fill()`,
+        // which is `grid.stripe_fill.unwrap_or(faint_bg_color)`,
+        // `style/visuals.rs:218-219`; `GridStyle` derives `Default` so
+        // `stripe_fill` is `None` and nothing here sets it), and
+        // `featedit.rs:1278` draws that row's
         // text in `Palette::warn` when a span is inverted. `#b0553f` on
         // `rgb(241, 243, 246)` measures **4.48:1** — under 4.5, on a sentence
         // telling somebody their coordinates run backwards.
@@ -486,9 +490,11 @@ pub fn visuals(dark: bool) -> Visuals {
     // rather than the accent itself.
     //
     // The splitter between the map and the details panel is drawn with three
-    // strokes (egui 0.35 `panel.rs:837-843`: `noninteractive.bg_stroke` at
-    // rest, `hovered.fg_stroke` under the pointer, `active.fg_stroke` while
-    // dragging). egui's defaults are gray(60) on the dark panel — **1.57:1** —
+    // strokes (egui 0.38 `panel.rs:932` takes `noninteractive.bg_stroke` at
+    // rest and hands the rest to `Ui::resize_line_stroke`, `ui.rs:1052-1062`,
+    // which picks `active.fg_stroke` while dragging and fades to
+    // `hovered.fg_stroke` under the pointer). egui's defaults are gray(60) on
+    // the dark panel — **1.57:1** —
     // and gray(190) on the light one — **1.81:1**. Both fail SC 1.4.11's 3:1
     // for the boundary of a UI component, and that line is the only resting
     // signal that the panel can be resized at all.
@@ -544,13 +550,16 @@ pub fn visuals(dark: bool) -> Visuals {
 /// Spacing and text sizes, which are the same in both themes.
 ///
 /// Separate from [`visuals`] because they are: egui keeps one `Style` per theme
-/// in 0.35, so this runs once per theme, but nothing in it reads `dark`. Keeping
+/// in 0.38 (`Options::dark_style`/`light_style`, `context.rs:2664-2683`), so this
+/// runs once per theme, but nothing in it reads `dark`. Keeping
 /// them apart is what stops a future colour edit from silently resizing the
 /// window's text.
 ///
 /// **THE SIZES ARE THE DESIGN'S, NOT EGUI'S, AND THEY MOVE ONLY THE TEXT THAT
-/// ASKS FOR A `TextStyle`.** egui 0.35's defaults, read at
-/// `style.rs:1412-1416` rather than from memory, are Heading 18, Body 13,
+/// ASKS FOR A `TextStyle`.** egui 0.38's defaults, read at
+/// `style/text_style.rs:233-244` rather than from memory — 0.35 had them in a
+/// flat `style.rs:1412-1416`, and the five values did not move — are
+/// Heading 18, Body 13,
 /// Button 13, Monospace 13, Small 9. So the port makes the heading SMALLER
 /// (18 → 16.5), the body and buttons a little larger (13 → 14), `Small` larger
 /// (9 → 11), and **leaves Monospace exactly where it was** — 13 either way. It
@@ -859,8 +868,9 @@ mod tests {
     ///
     /// `faint_bg_color` is in here because it is a real painted surface and not
     /// a theoretical one: `featedit.rs:1271` and `:1521` build
-    /// `Grid::striped(true)`, and egui 0.35 `grid.rs:493` fills a striped row
-    /// with exactly this colour.
+    /// `Grid::striped(true)`, and egui 0.38 fills a striped row with exactly this
+    /// colour — `grid.rs:590-593` paints `visuals.grid_stripe_fill()`, which
+    /// falls back to `faint_bg_color` (`style/visuals.rs:218-219`).
     fn chrome_surfaces(dark: bool) -> Vec<(&'static str, Color32)> {
         let v = visuals(dark);
         vec![
@@ -1292,14 +1302,18 @@ mod tests {
     /// The rounding, shadows and spacing the port is FOR.
     ///
     /// PROVEN TO FAIL by putting egui's own numbers back, which is what every
-    /// one of these was before the port. Read out of `egui-0.35.0`'s
-    /// `style.rs:1511-1531` rather than remembered — the first draft of this
+    /// one of these was before the port. Re-read at the egui 0.38 upgrade out of
+    /// `egui-0.38.1`'s `style/widget_visuals.rs:91-134` (dark) and `:136-179`
+    /// (light), which agree on every radius, plus `style/visuals.rs:340-360` —
+    /// 0.35 had all of it in a flat
+    /// `style.rs:1511-1531` — rather than remembered; the first draft of this
     /// comment got two of the six wrong, which is exactly the kind of claim
     /// that reads as authority and is never rechecked:
     ///
     /// ```text
-    ///                     egui 0.35             here
-    ///   widget radius     2, and 3 on `hovered` 6 on all five
+    ///                     egui 0.38             here
+    ///   widget radius     4 noninteractive,     6 on all five
+    ///                     6 on the other four
     ///   window radius     6                     10
     ///   menu radius       6                     8
     ///   window shadow     offset [10, 20]       offset [0, 4]
@@ -1307,6 +1321,15 @@ mod tests {
     ///   popup shadow      offset [6, 10]        offset [0, 3]
     ///                     blur 8                blur 12
     /// ```
+    ///
+    /// **THE WIDGET-RADIUS ARM LOST MOST OF ITS TEETH AT 0.38 AND SAYING SO IS
+    /// THE POINT OF RE-READING.** Under 0.35 egui's five radii were 2, 2, 3, 2,
+    /// 2 and all five assertions discriminated; 0.38 rounds four of the five to
+    /// 6, which is this design's number, so only the `noninteractive` arm can
+    /// now fail by egui's defaults coming back. The other radii, both shadows,
+    /// the spacing and the five text sizes still differ from egui's and are
+    /// what this test rests on. Nothing was changed to suit it: the design's
+    /// numbers are unchanged and upstream moved towards them.
     ///
     /// egui's are hard and thrown far down-right; these are soft and almost
     /// straight down. That difference is most of what makes the window look

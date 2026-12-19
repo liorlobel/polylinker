@@ -179,7 +179,7 @@ compiled in an older container rather than on whatever the CI runner happens to
 be.
 
 There is no build for older distributions. On one of those, build from source —
-it needs Rust 1.92 and nothing exotic, and `pl` and `pl-mcp` need no system
+it needs Rust 1.95 and nothing exotic, and `pl` and `pl-mcp` need no system
 libraries at all. `README-LINUX.txt` inside the archive lists the shared
 libraries the editor opens at run time.
 

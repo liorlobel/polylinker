@@ -280,18 +280,38 @@ impl Chord {
     }
 
     /// One frame carrying exactly this chord, and nothing else.
+    ///
+    /// **`ModifiersChanged` FIRST, because the modifier state is an event now.**
+    /// egui 0.36 removed `RawInput::modifiers` and made it `Event::
+    /// ModifiersChanged`, so a frame no longer declares its modifier state --
+    /// it reports a change to it, and `InputState` carries the result forward.
+    ///
+    /// Position in the vector does not decide anything, which is worth saying
+    /// because it looks as though it should. `InputState::begin_pass` seeds
+    /// `modifiers` from the PREVIOUS pass and walks every event before storing
+    /// the result (egui-0.38.1/src/input_state/mod.rs:395, 434-435, 491), so
+    /// the last `ModifiersChanged` in the vector sets the state for the whole
+    /// frame however early or late it sits. It is first here for a reader, not
+    /// for egui.
+    ///
+    /// The carry-forward is the one real difference from the field, and it
+    /// cannot bite a helper like this one: each call builds a frame on a fresh
+    /// `Context`, whose `InputState::modifiers` starts at `Default` -- no
+    /// modifier held -- so the event sets exactly what the field used to.
     #[cfg(test)]
     pub fn raw_input(self) -> egui::RawInput {
         let modifiers = self.modifiers();
         egui::RawInput {
-            modifiers,
-            events: vec![egui::Event::Key {
-                key: self.key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }],
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key: self.key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
             ..Default::default()
         }
     }

@@ -252,6 +252,7 @@ fn bounds(pts: &[Pos2]) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RunHeadless;
     use pl_draw::scene::{Item, Scene, Seg};
 
     fn rect_scene() -> Scene {
@@ -314,7 +315,7 @@ mod tests {
     fn a_titled_path_becomes_a_hit_rectangle_at_the_scale_it_was_drawn() {
         let ctx = crate::test_ctx();
         let mut out = None;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             out = Some(paint(ui.painter(), &rect_scene(), Pos2::new(5.0, 7.0), 2.0));
         });
         let p = out.expect("painted");

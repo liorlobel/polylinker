@@ -1086,8 +1086,10 @@ ticket, so Gatekeeper refuses it exactly as it refuses the bare files, and
 `README-MACOS.txt` and the release notes give the recursive form of the same
 remedy. It registers no document types, and that is measured rather than tidy:
 the editor takes files from argv and drag-and-drop, and neither winit 0.30 nor
-eframe 0.35 delivers the Apple Event a Finder double-click on a document sends
-(checked in their sources, 2026-09-03), so claiming the eight extensions would
+eframe 0.38 delivers the Apple Event a Finder double-click on a document sends
+(checked in their sources 2026-09-03 and re-checked at the egui 0.38 upgrade:
+neither crate mentions `NSAppleEventManager`, `kAEOpenDocuments` or an
+open-files handler anywhere), so claiming the eight extensions would
 put Polylinker in every "Open With" menu and open it to an empty window — the
 `.plproj` mistake, on every format at once. The tarball still ships, unchanged,
 and is still what `pl update` fetches on macOS: a `.dmg` is neither an
