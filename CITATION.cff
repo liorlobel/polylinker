@@ -45,8 +45,8 @@ repository-code: https://github.com/liorlobel/polylinker
 license:
   - MIT
   - Apache-2.0
-version: 0.19.0
-date-released: 2026-12-18
+version: 0.20.0
+date-released: 2026-12-20
 keywords:
   - plasmid
   - molecular cloning
