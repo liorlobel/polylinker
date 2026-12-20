@@ -675,6 +675,46 @@ That build is also the measurement that settles the GTK question below: the
 container installs `libxkbcommon-devel` and `wayland-devel` and no GTK at all,
 and the workspace builds.
 
+**The container also needs `git`, and not having it cost fifteen releases.**
+`bins/pl/build.rs` and `bins/pl-gui/build.rs` stamp `PL_COMMIT` by shelling out
+to `git rev-parse --short=12 HEAD`, and both fall back to `unknown` rather than
+failing, because a source tarball has no `.git` and a build that refused one
+would be unpackageable by exactly the people most likely to package it. The
+`almalinux:8` base image carries no `git`, so in here that fallback was firing on
+a *release*: every Linux archive from v0.13.1 through v0.20.0 — fifteen tags, the
+whole life of the container — shipped a `pl` that answered
+
+```
+pl 0.20.0 (unknown)
+```
+
+beside a `SHA256SUMS.txt` recording
+`commit: 4cbd7103515c2833123c58705e02ae943e40e330` — the same fact, read twice
+into one archive, disagreeing. macos-universal and both Windows legs compile on
+the runner itself, where `git` is present, and were stamped correctly
+throughout; that asymmetry is why reading one archive did not find it, and why
+the fix was measured on all three before being written.
+
+The range is measured and not inferred, at both ends: v0.13.0 is the last Linux
+release built on the runner and its `pl` carries `05789f372dae`; v0.13.1 is the
+first built in the container and its `pl` carries no commit at all. Nothing else
+about the stamp changed between those two tags.
+
+Two lines, because either alone stays silent: `git` in the `dnf` list, and
+`git config --global --add safe.directory /w`, since the container runs as root
+over a bind mount and git would otherwise refuse a `.git` owned by the runner's
+uid as dubious ownership. The step then runs `git rev-parse --short=12 HEAD`
+under `bash -eux`, so the stamp it is about to bake appears in the log and a
+regression fails the step instead of being discovered in a download.
+
+**And it cannot go quiet again.** `tools/release.ps1` refuses to package a `pl`
+or `polylinker` whose bytes do not contain the commit its own manifest is about
+to record. It is a byte search rather than `pl --version`, for the same reason
+the architecture check reads PE and ELF headers rather than executing anything:
+an archive built for another architecture must still be checkable on the machine
+that packaged it. Run against the real v0.20.0 artifacts, that check throws on
+`linux-x64` and passes on `macos-universal` and `windows-x64`.
+
 **Run-time libraries.** `pl` and `pl-mcp` need nothing but libc. The GUI reaches
 X11, xkbcommon, Wayland and EGL/GL through `dlopen` rather than linking them, so
 they do not appear in `DT_NEEDED` and a missing one shows up as a failure to

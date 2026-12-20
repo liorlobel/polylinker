@@ -23,6 +23,46 @@ covers the release *manifest*, which is a different thing;
 [`docs/RELEASING.md`](docs/RELEASING.md) is precise about which guarantee is
 which.
 
+## [Unreleased]
+
+### Fixed
+
+- **The Linux binaries carry the commit again, and a check now says so.**
+  `pl --version` printed `(unknown)` in every Linux archive from v0.13.1 through
+  v0.20.0 — fifteen tags, the whole life of the glibc-2.28 build container —
+  while the `SHA256SUMS.txt` beside it recorded the real commit. The stamp was
+  not at fault: `bins/pl/build.rs` and `bins/pl-gui/build.rs` shell out to `git
+  rev-parse --short=12 HEAD` and fall back to `unknown` rather than failing,
+  because a source tarball has no `.git`; the `almalinux:8` base image carries no
+  `git`, so a fallback written for packagers was firing on releases. The other
+  three legs compile on the runner and were stamped correctly throughout, which
+  is why reading one archive would not have found it. Measured at the boundary:
+  v0.13.0, the last Linux build on the runner, carries `05789f372dae`; v0.13.1,
+  the first in the container, carries nothing.
+
+  Two lines fix it, because either alone stays silent — `git` in the container's
+  `dnf` list, and `git config --global --add safe.directory /w`, since the
+  container runs as root over a bind mount and git would otherwise refuse the
+  runner-owned `.git` as dubious ownership. The step then runs `git rev-parse`
+  itself under `bash -eux`, so the stamp appears in the log and a regression
+  fails the step.
+
+  And it cannot go quiet again: `tools/release.ps1` refuses to package a `pl` or
+  `polylinker` whose bytes do not contain the commit its own manifest is about to
+  record — a byte search, not `pl --version`, so an archive built for another
+  architecture is still checkable on the machine that packaged it. Run against
+  the real v0.20.0 artifacts it throws on `linux-x64` and passes on
+  `macos-universal` and `windows-x64`.
+
+- **`tools/release.ps1` said TEN font files; the egui 0.38 upgrade made it
+  eleven.** Corrected, with the reason the comment's own slice probe cannot see
+  the eleventh: `egui-icons.ttf` is a five-codepoint subset of emoji-icon-font
+  and shares its glyph bytes, so a mid-file slice of the subset is found inside
+  a binary carrying only the parent — measured, that slice is present in
+  v0.19.0's `polylinker`, which predates the face. The count comes from the
+  installed font set instead. No new licence text is owed, which is why
+  `$notices` stayed at eight entries while the count moved.
+
 ## [0.20.0] - 2026-12-20
 
 ### Changed

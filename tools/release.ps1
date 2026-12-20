@@ -551,10 +551,83 @@ if ($wantKind -and (@('x64', 'arm64', 'x86') -contains $labelArch)) {
          "evidence is the lipo -info step in .github/workflows/release.yml, not this one.") Yellow
 }
 
+# ---------------------------------------------------------------------------
+# THE BINARIES CARRY THE COMMIT THIS MANIFEST RECORDS.
+#
+# `commit:` below is read from git by this script. `pl --version` and the GUI's
+# About box read PL_COMMIT, baked in by bins/pl/build.rs and bins/pl-gui/build.rs
+# from a `git rev-parse --short=12` of their own. Two readings of one fact,
+# written into the same archive -- and until 2026-12-20 nothing compared them.
+#
+# v0.20.0's linux-x64 archive shipped a manifest reading
+# `commit: 4cbd7103515c2833123c58705e02ae943e40e330` wrapped around a pl that
+# answered
+#
+#     pl 0.20.0 (unknown)
+#
+# and so did every Linux archive from v0.13.1, which is the first release the
+# container built -- fifteen tags. v0.13.0, the last one compiled on the runner,
+# carries 05789f372dae; v0.13.1 carries nothing. The stamp was not at fault. .github/workflows/release.yml builds the Linux leg inside an
+# `almalinux:8` container for a glibc 2.28 floor, and that container installed no
+# `git` for build.rs to call, so the documented source-tarball fallback caught a
+# release build. macos-universal and both Windows legs compile on the runner
+# itself and were stamped correctly throughout -- which is exactly why reading
+# one archive did not find this, and why this loop reads every artifact that
+# claims a stamp rather than a representative one.
+#
+# A BYTE SEARCH, NOT `pl --version`. Get-ImageArchitecture above reads bytes
+# instead of running anything, and this does the same, for the same reason: an
+# archive built for another architecture must still be checkable on the machine
+# that packaged it. PL_COMMIT is a `&'static str`, so the short hash sits in the
+# binary verbatim -- the technique the font count below uses on .ttf slices.
+#
+# pl-mcp IS NOT IN THE LIST because bins/pl-mcp/build.rs stamps no commit; it
+# has a build script for the Windows version block alone. Adding a stamp there
+# would have to add it here too, and an artifact silently absent from this loop
+# is the failure this whole block exists to stop.
+$shortCommit = if ($commit -match '^[0-9a-f]{12}') { $commit.Substring(0, 12) } else { '' }
+if ($shortCommit) {
+    $stamped   = @()
+    $unstamped = @()
+    foreach ($stem in 'pl', 'polylinker') {
+        $name = "$stem$exe"
+        if (-not ($artifacts -contains $name)) { continue }
+        # ASCII.GetString turns every byte above 127 into '?', which can neither
+        # invent a hex match nor destroy one: the stamp is ASCII by construction.
+        $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Out $name))
+        $text  = [System.Text.Encoding]::ASCII.GetString($bytes)
+        if ($text.Contains($shortCommit)) { $stamped += $name } else { $unstamped += $name }
+    }
+    if ($unstamped) {
+        throw (($unstamped -join ' and ') + " does not contain the commit $shortCommit that the " +
+               "manifest is about to record, so the binary cannot answer 'which build is this?' -- " +
+               "the first question after any bug report, and the only reason the stamp exists. Two " +
+               "things produce this, and the archive cannot tell them apart. EITHER build.rs fell " +
+               "back to PL_COMMIT=unknown because git was missing where cargo ran or refused the " +
+               "checkout as dubious ownership -- on a release runner that is the almalinux:8 " +
+               "container, see the note on it in .github/workflows/release.yml -- OR -BinDir holds " +
+               "binaries from an earlier commit that nothing rebuilt, which -SkipBuild makes " +
+               "possible and is why it demands an explicit -BinDir. Run the binary: pl --version " +
+               "says 'unknown' in the first case and names the wrong commit in the second. Do not " +
+               "ship either: the manifest would record a commit the binaries do not carry.")
+    }
+    if (-not $stamped) {
+        throw ("none of the artifacts that carry a commit stamp were packaged, so $shortCommit went " +
+               "unchecked. pl and polylinker are the two that stamp one and -OmitPythonModule does " +
+               "not reach either, so this means the artifact list above changed and this check was " +
+               "left behind.")
+    }
+    Say "  commit stamp: $($stamped -join ', ') carry $shortCommit, which is the commit recorded below"
+} else {
+    Say ("  commit stamp: NOT CHECKED. git gave no commit here ('$commit'), which is the " +
+         "source-tarball case bins/pl/build.rs documents; PL_COMMIT reads 'unknown' by that same " +
+         "route and there is nothing to compare it against.") Yellow
+}
+
 # The notices have to travel with the binaries, and until 2026-07-30 they did
 # not: dist/ held four executables and a checksum file.
 #
-# This is an obligation, not a courtesy. polylinker.exe embeds TEN font files
+# This is an obligation, not a courtesy. polylinker.exe embeds ELEVEN font files
 # under four licences, and four of those require their text to accompany every
 # copy: SIL OFL 1.1 clause 2 ("provided that each copy contains the above
 # copyright notice and this license"), the Bitstream Vera licence reached through
@@ -567,7 +640,7 @@ if ($wantKind -and (@('x64', 'arm64', 'x86') -contains $labelArch)) {
 # The IBM Plex faces are what forced the issue rather than what caused it: they
 # took the count of unaccompanied OFL faces from one to three.
 #
-# TEN, AND COUNTED OFF THE BINARY RATHER THAN OFF THIS ARRAY. That number read
+# ELEVEN, AND COUNTED OFF THE BINARY RATHER THAN OFF THIS ARRAY. That number read
 # "seven" until 2026-08-04, and seven is the GUI's own font chain, not the exe:
 # the two Plex faces, Phosphor, and the four that arrive through
 # epaint_default_fonts. It missed the two faces pl-draw embeds, which is the
@@ -575,7 +648,7 @@ if ($wantKind -and (@('x64', 'arm64', 'x86') -contains $labelArch)) {
 # from the file you are editing sees only the crate you are thinking about.
 # Measured instead by searching a release target/release/polylinker.exe for a
 # 256-byte mid-file slice of each candidate .ttf -- mid-file so that no two
-# faces can collide on a shared sfnt header. All ten are present, including
+# faces can collide on a shared sfnt header. Ten are present that way, including
 # LiberationSans-Regular.ttf (410,712 bytes) and LiberationSans-Bold (414,456),
 # which the app reaches through its PNG export menu via pl_draw::png_at, and
 # Phosphor-Bold.ttf (495,308) which comes from the egui-phosphor crate and is
@@ -583,6 +656,22 @@ if ($wantKind -and (@('x64', 'arm64', 'x86') -contains $labelArch)) {
 # faces and none of the other eight, so the count is a property of the artifact
 # and not of the workspace. No exe byte-count is quoted: it moves on any commit,
 # and a number that churns is a number that goes stale unnoticed.
+#
+# THE ELEVENTH ARRIVED AT THE egui 0.38 UPGRADE AND THE SLICE PROBE CANNOT SEE
+# IT. epaint_default_fonts 0.38.1 adds egui-icons.ttf (3,484 bytes), which is a
+# five-codepoint SUBSET of emoji-icon-font -- the sixth face -- and shares its
+# glyph bytes, so a mid-file slice of the subset is found inside a binary that
+# carries only the parent. Measured: that slice is PRESENT in v0.19.0's
+# polylinker, which predates the face. The probe is not wrong, it simply does
+# not discriminate a subset from its superset, and the method note above would
+# read as a count of eleven if nobody said so.
+#
+# What establishes eleven instead is the font set the app installs, enumerated
+# and summed by pl-gui's `the_face_count_notice_states_is_the_faces_notice_lists`
+# -- the NOTICE headline moved 3,387,456 -> 3,390,940 bytes at that upgrade, a
+# difference of exactly egui-icons.ttf's 3,484. No new licence text is owed: a
+# subset of emoji-icon-font travels under the MIT text already in `$notices`,
+# which is why that array stayed at eight entries while the count moved.
 #
 # The tenth is Inter-SemiBold.ttf (279,408 bytes), added 2026-08-09 with the
 # design-system port. Re-probed that day rather than reasoned about: the same
