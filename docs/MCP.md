@@ -188,8 +188,8 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | pl-mcp
 ```
 
-On the 0.20.0 build the first reply is
-`{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"polylinker","version":"0.20.0"}}`
+On the 0.20.1 build the first reply is
+`{"capabilities":{"tools":{}},"protocolVersion":"2024-11-05","serverInfo":{"name":"polylinker","version":"0.20.1"}}`
 and the second lists seventeen tools. Nothing is written to stderr and the exit status
 is 0. If your client shows the server as failed, run those three lines first: a
 reply here and a failure there is a client configuration problem, not a server
