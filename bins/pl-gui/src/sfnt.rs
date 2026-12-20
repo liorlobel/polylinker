@@ -5,10 +5,12 @@
 //! WHY THIS EXISTS. The sequence grid rests on `x(base) = x0 + col * advance`.
 //! A ligature is a GSUB *substitution*: it replaces two glyphs with one at
 //! shaping time and leaves every `hmtx` entry untouched, so the column-to-base
-//! map drifts and a click lands on the wrong base. egui 0.35 cannot turn
+//! map drifts and a click lands on the wrong base. egui 0.38 cannot turn
 //! ligatures off — `epaint::text_layout::shape_text` calls
-//! `shaper.shape(buffer, &[])` with an empty user-feature list, and neither
-//! `TextOptions` nor `FontTweak` carries one — so the only defence is a face
+//! `harfrust::shape(&shaper_font, buffer, harfrust::ShapeOptions::new())` with
+//! an empty user-feature list (`text/text_layout.rs:1666`, the only
+//! `ShapeOptions` in the crate), and neither `TextOptions` nor `FontTweak`
+//! carries one — so the only defence is a face
 //! whose default-on rules cannot reach the alphabet the grid paints. This
 //! module answers that question from the bytes committed to the repository,
 //! with no egui, no `Context` and no shaper in the path, which is what keeps it

@@ -39,18 +39,25 @@ edition = "2021"
 #
 # 1.82 does not reach a compiler at all: `indexmap 2.14.0` in `Cargo.lock` is
 # edition 2024, and cargo 1.82 stops at the manifest with "feature
-# `edition2024` is required". The floor is 1.92, bounded from both sides on
-# x86_64-pc-windows-msvc: `cargo +1.92 check --workspace --locked` is clean
-# under `-D warnings`, and 1.91.1 refuses before compiling anything -- "rustc
-# 1.91.1 is not supported by the following packages", naming the eight egui
-# 0.35 crates that `bins/pl-gui` pulls in.
+# `edition2024` is required".
+#
+# The floor is 1.95, and it is the dependency graph's number rather than this
+# workspace's own: the nine egui 0.38 crates `bins/pl-gui` pulls in each
+# declare `rust-version = "1.95"`. Bounded from both sides on
+# x86_64-unknown-linux-gnu, which is what the `msrv` job runs on:
+# `cargo +1.95 check --workspace --locked --all-targets` is clean under `-D
+# warnings`, and 1.94.1 refuses before compiling anything -- "rustc 1.94.1 is
+# not supported by the following packages", naming ecolor, eframe, egui,
+# egui-wgpu, egui-winit, egui_glow, emath, epaint and epaint_default_fonts.
+# It read 1.92 from 2026-08-06 until the egui 0.35 -> 0.38 upgrade, measured
+# the same way against the eight 0.35 crates that declared it.
 #
 # The `msrv` job in `.github/workflows/ci.yml` reads THIS line and installs
 # exactly what it says, so the number and the compiler cannot drift apart
 # again, and `tools/ci.ps1` holds the two files that quote it to a user to the
 # same value. Raising it is a decision about whose machine can still build
 # Polylinker, so it belongs in a commit that says so.
-rust-version = "1.92"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 # liorlobel/polylinker, and the org half is the half that has been wrong before.
 # `polylinker/polylinker` is not a typo for anything -- that organisation does

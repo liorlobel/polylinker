@@ -996,7 +996,7 @@ pub fn show(
     egui::Window::new(panel.title())
         // Fixed, so the window does not jump when "New feature" becomes
         // "Feature 12" after the first Save.
-        .id(egui::Id::new("pl-feature-editor"))
+        .id(egui::Id::unique("pl-feature-editor"))
         .collapsible(false)
         .resizable(true)
         .default_width(560.0)

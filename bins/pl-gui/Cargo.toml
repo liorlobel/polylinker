@@ -142,16 +142,92 @@ pl-update.workspace = true
 # (eframe-0.35.0/src/epi.rs:610-613, "let's pick the better of the two"), so a
 # `..Default::default()` that used to mean glow silently means wgpu. src/main.rs
 # names it on every attempt for that reason.
-eframe = { version = "0.35", default-features = false, features = [
+#
+# `clipboard` AND `links` ARE NOT NEW CAPABILITIES. THEY ARE 0.35's, NAMED.
+# They arrived with the 0.38 upgrade and restore what the 0.35 build had, and
+# the only reason they have to be written down is that eframe changed where the
+# decision lives. eframe 0.35.0 named them ITSELF, on its own egui-winit
+# dependency -- `features = ["clipboard", "links"], default-features = false`
+# (eframe-0.35.0/Cargo.toml) -- so no feature selection here could switch them
+# off. eframe 0.38.1 asks egui-winit for nothing and offers `clipboard` and
+# `links` as its own features instead, both in `default`, which
+# `default-features = false` throws away.
+#
+# WHAT THAT WOULD HAVE COST, had the upgrade not named them. `clipboard` is
+# `arboard` + `smithay-clipboard` (egui-winit-0.38.1/Cargo.toml) and `links` is
+# `webbrowser`. Measured on the upgraded tree before these two lines existed:
+# `cargo tree -p pl-gui -i arboard` answered "nothing to print" and `webbrowser`
+# had left Cargo.lock altogether. This binary calls `Context::copy_text` at
+# twelve places -- a sequence, a primer pair, a command line, a help page -- and
+# `Context::open_url` at one, the releases page the update check offers. egui
+# would have gone on recording `OutputCommand::CopyText` exactly as before and
+# egui-winit would have had nothing to hand it to: every Copy button in the
+# application, silently dead.
+#
+# AND NO TEST WOULD HAVE SAID SO, which is the part worth remembering. The copy
+# tests assert on `OutputCommand::CopyText` in the `FullOutput` (src/main.rs,
+# `copied`), and that command is still emitted -- it is the integration
+# underneath it that was gone. A suite that checks what egui was told cannot
+# see whether anyone was listening.
+#
+# `system_fonts` IS THE THIRD NEW DEFAULT AND IS DELIBERATELY NOT TAKEN.
+# egui 0.37 can load whole fonts at run time through `Context::add_font_provider`,
+# and eframe's `system_fonts` wires that to `egui_system_font_provider`, which
+# lists the host's fonts with `fontique`. This application's font stack is
+# closed on purpose: `install_fonts` builds `FontDefinitions` by hand, the four
+# embedded faces are the whole fallback chain, NOTICE lists their licences, and
+# `the_tofu_oracle_answers_both_ways_before_anything_relies_on_it` asserts which
+# characters have no glyph. A provider that adds whatever a machine happens to
+# have installed would make the rendering of a sequence depend on the machine
+# and quietly falsify all four of those. Not inherited, and not wanted.
+eframe = { version = "0.38", default-features = false, features = [
     "accesskit",      # screen-reader support; not optional in a tool people rely on
+    "clipboard",      # 0.35 behaviour, restated: see the note above
     "default_fonts",
     "glow",
+    "links",          # 0.35 behaviour, restated: see the note above
     "wgpu",           # fallback only, never the default: see the note above
 
     "wayland",
     "x11",
 ] }
 rfd = "0.17"
+
+# NOT A SECOND WAY INTO EGUI. Every `egui::` path in this binary still comes from
+# `eframe::egui`; this table exists to turn ONE FEATURE ON, which is the only
+# thing a dependency entry can do that a re-export cannot. `egui`'s `default` is
+# `[]`, so `default-features = false` subtracts nothing and only says so.
+#
+# WITHOUT IT THE 0.38 UPGRADE SILENTLY DROPS THREE GLYPHS THIS APP DRAWS.
+# `epaint_default_fonts` 0.35.0 embedded four faces unconditionally; 0.38.1 keeps
+# Hack and Ubuntu Light, adds a 3,484-byte `egui-icons.ttf`, and puts Noto Emoji
+# and emoji-icon-font behind `monochrome_emoji_fonts`, which is off by default --
+# both inserts are inside one `#[cfg]` block
+# (`epaint-0.38.1/src/text/font_definitions.rs:146-164`) and the fallback list at
+# `:168-171` is `["egui-icons"]` alone without it. eframe does not forward the
+# feature (`eframe-0.38.1/Cargo.toml:73` declares `default_fonts` and nothing
+# else), so it has to be asked for here or not at all.
+#
+# Measured from the five remaining faces' own `cmap`s: U+26A0
+# (`HIDDEN_CUTS_WARN`, the enzyme panel's hidden-cut warning) and U+25C0 / U+25B6
+# (`TRACE_BACK` / `TRACE_FWD`, the Sanger trace pager) are in NONE of IBM Plex
+# Sans, Ubuntu Light or egui-icons.ttf, and
+# `the_proportional_face_has_every_glyph_the_app_sets_in_it` failed with
+# "U+26A0 '⚠' has no glyph in the PROPORTIONAL face, so the enzyme panel's
+# hidden-cut-sites warning marker renders as a tofu box" before this entry
+# existed. U+25B6 survives in MONOSPACE either way, because Hack has it.
+#
+# THE PRICE IS 742,936 BYTES, and the upgrade is what turned it from something
+# `default_fonts` handed over into a choice: Noto Emoji is 418,804 and
+# emoji-icon-font 324,132, carried for three characters. The cheaper trade is
+# real and is NOT taken here -- Phosphor-Bold is already embedded and its cmap
+# has WARNING (U+E4E0), CARET_LEFT (U+E138) and CARET_RIGHT (U+E13A), all three
+# verified present -- because drawing those three from the icon family changes
+# what is on screen, and a dependency upgrade is the wrong change to hide that
+# in. A later pass can take the 742,936 bytes back deliberately.
+egui = { version = "0.38", default-features = false, features = [
+    "monochrome_emoji_fonts",
+] }
 
 # The icon face, and NOTHING about how it is installed: see `install_fonts` in
 # src/main.rs, which builds `FontDefinitions` by hand rather than calling this
@@ -160,14 +236,18 @@ rfd = "0.17"
 # PINNED WITH `=`, WHICH IS NOT DECORATION. NOTICE records the sha256 of the
 # .ttf this crate carries, and the whole point of recording a hash is that the
 # hash and the bytes cannot drift apart. A caret range lets `cargo update` pull a
-# future 0.13.x whose `res/*.ttf` differs, and the recorded hash would then
+# future 0.15.x whose `res/*.ttf` differs, and the recorded hash would then
 # describe a file nobody ships.
 #
 # `default-features = false` matters too. `default = ["regular"]`, and
-# `Variant::font_bytes` is a `match` over `#[cfg(feature = ..)]` arms, so the
-# feature list decides which `include_bytes!` calls exist at all. Only `bold` is
+# `Variant::font_bytes` is a `match` over `#[cfg(feature = ..)]` arms
+# (`src/variants/mod.rs:65-78`), and each arm reads a `FONT` const out of a
+# per-variant module that is itself `#[cfg]`-gated (`:27-48`), so the feature
+# list decides which `include_bytes!` calls exist at all. Only `bold` is
 # enabled, so only res/Phosphor-Bold.ttf is in the binary — 495,308 bytes, not
-# five faces' worth.
+# five faces' worth. 0.15.0 added a `subset` feature whose own feature list is
+# `["thin", "light", "regular", "bold", "fill"]`, so turning it on would put all
+# five faces back in. It stays off.
 #
 # AND BOLD IS NOT A TASTE. Phosphor Regular's 1,512 ligature rules include forty
 # spelled entirely from the IUPAC nucleotide alphabet — `at`, `cat`, `tag`,
@@ -176,7 +256,14 @@ rfd = "0.17"
 # so Bold's rules need `a,t,-,b,o,l,d` and none of them can fire on a sequence
 # row. That is defence in depth BEHIND the family isolation, not instead of it:
 # all five faces still cover a-z at zero advance.
-egui-phosphor = { version = "=0.13.0", default-features = false, features = [
+#
+# Those rules were counted in 0.13.0's res/Phosphor.ttf, and the count still
+# describes what the crate ships: all five faces are byte-identical across
+# 0.13.0 and 0.15.0 (`sha256sum` on both `res/` directories), the regular face
+# at sha256
+# 06b91e022b7ee899a63efced879392a74f0bacbda54e4467e9f663220d173a10. A version
+# that changes those bytes has to be re-counted, not assumed.
+egui-phosphor = { version = "=0.15.0", default-features = false, features = [
     "bold",
 ] }
 

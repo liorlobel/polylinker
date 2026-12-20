@@ -23,6 +23,79 @@ covers the release *manifest*, which is a different thing;
 [`docs/RELEASING.md`](docs/RELEASING.md) is precise about which guarantee is
 which.
 
+## [Unreleased]
+
+### Changed
+
+- **egui 0.35 → 0.38.1, and the stack under it.** eframe, egui-winit, egui_glow,
+  egui-wgpu, epaint and epaint_default_fonts all move to 0.38.1; egui-phosphor
+  0.13.0 → 0.15.0; wgpu 29.0.4 → 30.0.2; accesskit 0.24.1 → 0.25.2. winit stays
+  at 0.30.13. **The Rust floor moves 1.92 → 1.95**, and it is the dependency
+  graph's number rather than this workspace's: nine egui 0.38 crates declare
+  `rust-version = "1.95"`, `cargo +1.94 check --workspace --locked` refuses
+  before compiling anything and names all nine, and `cargo +1.95 check
+  --workspace --locked --all-targets` is clean under `-D warnings`.
+
+  The API changes are mechanical and are recorded at each site: `Id::new` →
+  `Id::unique` at 22 call sites (0.38's `Id::new` body *is* `Self::unique`, so no
+  persistence key moves), `ui.id()` → `ui.scope_id()`, a `source` field on
+  `Event::MouseWheel`, `DroppedFile` becoming a trait whose `path()` returns
+  `&Path`, and `RawInput::modifiers` giving way to `Event::ModifiersChanged`.
+  epaint 0.38 also added a `Drop` assertion on an unapplied `TexturesDelta`,
+  which 179 of this binary's tests tripped; one `RunHeadless` helper clears it,
+  rather than a line at each of the 82 call sites.
+
+- **The view tab bar fitted on one row again.** egui 0.38 allocates a button as
+  `galley + 2 * button_padding.x` where 0.35 allocated that minus 2. The galleys
+  are identical to three decimals — Features 55.062, Sequence 62.188, File
+  22.812 — so the eight view chips grew 16 pt against about 9 pt of slack and
+  wrapped `File` onto a second row at the default panel width. `button_padding.x`
+  is pinned to 7.0 for that one strip, which reproduces the 0.35 chip exactly,
+  and `the_view_tabs_sit_on_one_row_at_the_default_panel_width` now asserts the
+  thing the eye noticed.
+
+- **No rubber band on the frame the sequence view's scroll offset is set.** 0.38
+  springs an offset that exceeds last frame's `max_offset` back towards the stale
+  edge and leaves velocity behind, which the next frame spends. On an 8,117 bp
+  file the view walked backwards exactly two rows every frame — 7,260, 7,230,
+  7,170, 7,110 — and idle frames did not settle it.
+
+### Fixed
+
+- **Two font faces the upgrade would have dropped in silence, and three glyphs
+  with them.** `epaint_default_fonts` 0.35.0 embedded Noto Emoji and
+  emoji-icon-font unconditionally; 0.38.1 puts both behind a
+  `monochrome_emoji_fonts` feature that is off by default, and eframe does not
+  forward it. Measured from the remaining faces' own `cmap`s: **U+26A0 ⚠**, the
+  hidden-cut-sites warning marker, and **U+25C0 / U+25B6**, the Sanger trace
+  pager's two buttons, are in none of IBM Plex Sans, Ubuntu Light or the new
+  `egui-icons.ttf`. The feature is now asked for by name, which costs 742,936
+  bytes for three characters and says so at the line; the three are constants
+  now, and `the_proportional_face_has_every_glyph_the_app_sets_in_it` fails if
+  any of them loses its glyph again. Nothing on screen changed.
+
+- **NOTICE was one face short the moment the upgrade landed.** epaint 0.38's
+  `FontDefinitions::default()` adds `egui-icons.ttf` — 3,484 bytes, a fontTools
+  subset of emoji-icon-font holding exactly five Private-Use glyphs, checked
+  against the parent face's `cmap` rather than taken from the crate's word for
+  it — and it entered the binary without anyone choosing it. The shipped binary
+  now carries eleven faces and 3,390,940 bytes, both stated at the head of that
+  section and both asserted. No sixth licence text is owed: the subset's licence
+  is its parent's, which is already vendored. The test that checks the count had
+  the vendored/crate split typed into it as words, so it failed naming the stale
+  number; it computes both halves now.
+
+- **Every egui citation in the GUI re-read against 0.38.1 rather than carried
+  over.** Roughly fifty file-and-line references across `main.rs`, `theme.rs`,
+  `design.rs`, `newdoc.rs`, `sfnt.rs`, `macdock.rs` and NOTICE. Four of them were
+  not just line drift: the missing-font-family panic is a `log::warn!` now, a
+  label that strays into the icon family draws a tofu box at 14.00 pt where it
+  used to draw nothing at 0.00, Phosphor at the head of the monospace chain
+  collapses a 60-base row to 0.00 pt rather than 115.00, and the 60-base
+  proportional row measures 329.81 pt rather than 329.44 under harfrust. Two of
+  the four objections to `egui_phosphor::add_to_fonts` were fixed upstream and
+  are recorded as fixed; the refusal stands on the other two.
+
 ## [0.19.0] - 2026-12-18
 
 ### Added

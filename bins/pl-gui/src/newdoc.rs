@@ -436,8 +436,9 @@ mod tests {
     /// title is escaped into the file's CONTENTS.
     ///
     /// A newline is included for completeness and is not reachable through the
-    /// interface — egui 0.35's single-line `TextEdit` replaces `\r` and `\n`
-    /// with a space on paste (`text_edit/builder.rs`, the `Event::Paste` arm)
+    /// interface — egui 0.38's single-line `TextEdit` replaces `\r` and `\n`
+    /// with a space on paste (`widgets/text_edit/builder.rs:1566`, the
+    /// `Event::Paste` arm: `text_to_insert.replace(['\r', '\n'], " ")`)
     /// and Enter inserts nothing. Checked because "unreachable" is a claim
     /// about a dependency's behaviour, and this is the file that finds out if
     /// it changes.

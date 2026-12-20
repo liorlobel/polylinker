@@ -718,9 +718,10 @@ fn results(ui: &mut Ui, panel: &mut Panel, r: &Report, pal: &crate::theme::Palet
                         );
                         // `on_disabled_hover_text` in both refusing branches, and
                         // that is not a style choice: the button is greyed out in
-                        // exactly those two, and egui 0.35's `on_hover_text` goes
-                        // through `Tooltip::for_enabled` (response.rs:707 ->
-                        // :646), which shows nothing on a disabled widget. Same
+                        // exactly those two, and egui 0.38's `on_hover_text` goes
+                        // through `Tooltip::for_enabled` (`response.rs:814` ->
+                        // `:750-752` -> `containers/tooltip.rs:54-60`), which
+                        // shows nothing on a disabled widget. Same
                         // trap, same fix, as the Copy protein button in `main.rs`'s
                         // `sequence_readout`. The stale sentence is also printed
                         // above the list — see `body` — but "already added" has no
@@ -762,6 +763,7 @@ pub fn stem_of(title: &str) -> String {
 mod tests {
     use super::*;
     use crate::seqedit::Selection;
+    use crate::RunHeadless;
 
     /// PROVEN TO FAIL: with the conversion reduced to `(sel.lo() + 1,
     /// sel.hi())` - dropping `through_origin`, which is the whole trap - the
@@ -1054,8 +1056,9 @@ mod tests {
     /// the reason reached nobody
     /// ```
     ///
-    /// egui 0.35's `on_hover_text` goes through `Tooltip::for_enabled`
-    /// (response.rs:707 -> :646), which opens the popup only when
+    /// egui 0.38's `on_hover_text` goes through `Tooltip::for_enabled`
+    /// (`response.rs:814` -> `:750-752` -> `containers/tooltip.rs:54-60`), which
+    /// opens the popup only when
     /// `response.enabled()`. Both refusals here run *because* the button is
     /// disabled, so both sentences were unreachable.
     ///
@@ -1134,7 +1137,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        ctx.run_ui(input, |ui| {
+        ctx.run_headless(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| results(ui, p, r, pal));
         })
     }

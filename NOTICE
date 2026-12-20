@@ -50,8 +50,15 @@ uses a face from the other directory.
 Fonts embedded in the SHIPPED BINARY
 ------------------------------------
 
-Ten faces, 3,387,456 bytes, in polylinker.exe. Five are checked in here and
-five arrive through a crate.
+Eleven faces, 3,390,940 bytes, in polylinker.exe. Five are checked in here and
+six arrive through a crate.
+
+IT READ "Ten faces, 3,387,456 bytes ... five arrive through a crate" UNTIL THE
+EGUI 0.38 UPGRADE, and the 3,484 bytes between the two numbers are the whole of
+the change: epaint 0.38's `FontDefinitions::default()` adds an `egui-icons.ttf`
+that 0.35's did not have, and it entered the binary without anyone choosing it.
+Nothing was removed. The two faces 0.38 moved behind its `monochrome_emoji_fonts`
+feature are still here because `bins/pl-gui/Cargo.toml` asks for them by name.
 
 825,168 of those bytes -- the two Liberation faces, and nothing else in this
 list -- are in pl.exe as well, which reaches the same code through
@@ -138,7 +145,9 @@ this file is the only place that notice can travel at all.
             five `ccmp` chain contexts need a combining mark, `locl`'s four
             SingleSubsts have no ASCII input, and `mark` is mark-to-base. So
             the face cannot ligate or reposition inside a sequence row under
-            egui 0.35, which has no way to pass a user-feature list. Walked
+            egui 0.38, which has no way to pass a user-feature list -- epaint
+            shapes with `harfrust::ShapeOptions::new()` and exposes no feature
+            list on `TextFormat`, `TextOptions` or `FontTweak`. Walked
             from these bytes by
             `the_monospace_face_advertises_no_feature_the_shaper_turns_on`.
             No `liga`, `clig`, `calt`, `rlig`, `rclt`, `kern` or `dist` at all.
@@ -169,7 +178,7 @@ this file is the only place that notice can travel at all.
             member ibm-plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf
     Layout:  IT LIGATES, and that is recorded rather than glossed. GSUB
             advertises `liga` -- one rule, f + i -> fi, both glyphs printable
-            ASCII -- and GPOS advertises `kern`; both fire under egui 0.35 on
+            ASCII -- and GPOS advertises `kern`; both fire under egui 0.38 on
             ordinary words such as "purification" and "modified". Accepted,
             because no proportional text in this application carries a
             position-to-index mapping and every proportional width is taken
@@ -399,19 +408,28 @@ this file is the only place that notice can travel at all.
   its own that no text in the application is laid out in. See the Phosphor
   entry among the crate-delivered faces below.
 
-The five remaining faces arrive through a crate. THE FONT FILES are not checked
+The six remaining faces arrive through a crate. THE FONT FILES are not checked
 in here; THEIR LICENCE TEXTS NOW ARE, and that is a change made on 2026-07-30
 after a review found the release package shipping one licence text for six
 embedded faces. `bins/pl-gui` enables eframe's `default_fonts` feature, which
-pulls `epaint_default_fonts` 0.35.0; that crate `include_bytes!`es four font
-files, so every distributed copy of the GUI carries 1,414,020 bytes of font data
-it did not choose and all of its attribution obligations. The fifth, Phosphor,
-was chosen deliberately and arrives through `egui-phosphor` 0.13.0.
+pulls `epaint_default_fonts` 0.38.1; that crate `include_bytes!`es five font
+files, so every distributed copy of the GUI carries 1,417,504 bytes of font data
+it did not choose and all of its attribution obligations. The sixth, Phosphor,
+was chosen deliberately and arrives through `egui-phosphor` 0.15.0.
+
+TWO OF THOSE FIVE ARE NOW A CHOICE RATHER THAN A GIFT, and that is new at
+epaint 0.38. Hack, Ubuntu Light and egui-icons are unconditional; Noto Emoji and
+emoji-icon-font sit behind a `monochrome_emoji_fonts` feature that is OFF by
+default, and `bins/pl-gui` asks for it by name. The manifest comment on that
+line has the measurement -- without it U+26A0 and the Sanger pager's two
+triangles have no glyph in the proportional chain -- and the consequence for THIS
+file is that 742,936 of the 1,417,504 bytes above, and the two licence entries
+that go with them, are here because a dependency line says so.
 
 WHY THE TEXTS ARE COPIED IN RATHER THAN POINTED AT. Three of these four licences
 require their text to accompany every copy, and a path into a Cargo registry is
 not something a recipient of `dist/` has. Pointing at
-`epaint_default_fonts-0.35.0/fonts/` was honest for someone reading this source
+`epaint_default_fonts-0.38.1/fonts/` was honest for someone reading this source
 tree and invisible to someone holding the zip -- which is exactly how the gap
 survived being recorded correctly. The copies below are byte-identical to the
 crate's, hashed here, and copied into the release directory by
@@ -444,7 +462,7 @@ Noto's notice and the UFL text alone does not carry Ubuntu's.
       Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
     Text:   bins/pl-gui/fonts/Hack-MIT-and-BitstreamVera.txt    3,734 bytes
     sha256  47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87
-    From:   epaint_default_fonts-0.35.0/fonts/Hack-Regular.txt, byte-identical.
+    From:   epaint_default_fonts-0.38.1/fonts/Hack-Regular.txt, byte-identical.
             Upstream https://github.com/source-foundry/Hack
             It holds BOTH permission notices -- MIT and Bitstream Vera -- in one
             file, which is why one copied file discharges two obligations.
@@ -468,7 +486,7 @@ Noto's notice and the UFL text alone does not carry Ubuntu's.
     and condition 1 asks for both; `name` ID 13 is empty in this face.
     Text:   bins/pl-gui/fonts/Ubuntu-UFL.txt                    4,673 bytes
     sha256  2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002
-    From:   epaint_default_fonts-0.35.0/fonts/UFL.txt, byte-identical.
+    From:   epaint_default_fonts-0.38.1/fonts/UFL.txt, byte-identical.
 
   Noto Emoji               418,804 bytes   Version 1.05 uh
     SIL Open Font License 1.1.
@@ -485,23 +503,50 @@ Noto's notice and the UFL text alone does not carry Ubuntu's.
     the only place Google's notice appears in what a recipient is given.
     Text:   bins/pl-gui/fonts/NotoEmoji-OFL.txt                 4,301 bytes
     sha256  6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2
-    From:   epaint_default_fonts-0.35.0/fonts/OFL.txt, byte-identical.
+    From:   epaint_default_fonts-0.38.1/fonts/OFL.txt, byte-identical.
 
   emoji-icon-font          324,132 bytes   Version 1.1
     MIT, Copyright (c) 2014 John Slegers.
     THE COPYRIGHT LINE IS THE POINT OF THIS ENTRY. MIT requires "the above
-    copyright notice and this permission notice" in all copies, and this is the
-    one embedded face that can supply neither in band: `name` IDs 0, 7 and 13
-    are ALL EMPTY, verified from the shipped .ttf. Until 2026-07-30 the holder's
-    name appeared nowhere in this repository -- not here, not in TRADEMARKS.md,
-    not in the release package -- so every copy distributed was short a notice
-    that costs one line. The other five faces each carry their copyright in
-    their own `name` table; this one is only ever as attributed as this file
-    makes it.
+    copyright notice and this permission notice" in all copies, and this face
+    can supply neither in band: `name` IDs 0, 7 and 13 are ALL EMPTY, verified
+    from the shipped .ttf. Until 2026-07-30 the holder's name appeared nowhere
+    in this repository -- not here, not in TRADEMARKS.md, not in the release
+    package -- so every copy distributed was short a notice that costs one line.
+    Five of the other six faces carry their copyright in their own `name` table;
+    the exception is egui-icons below, which is a SUBSET OF THIS FACE and
+    inherits the hole along with the glyphs. Between them, these two are only
+    ever as attributed as this file makes them.
     Text:   bins/pl-gui/fonts/emoji-icon-font-MIT.txt           1,069 bytes
     sha256  b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1
-    From:   epaint_default_fonts-0.35.0/fonts/emoji-icon-font-mit-license.txt,
+    From:   epaint_default_fonts-0.38.1/fonts/emoji-icon-font-mit-license.txt,
             byte-identical.
+
+  egui-icons                 3,484 bytes   Version 1.1  (`name` ID 5)
+    MIT, Copyright (c) 2014 John Slegers -- THE SAME WORK AS THE ENTRY ABOVE,
+    and that is the whole of its licence story. The crate's own
+    `fonts/egui-icons.txt` says so ("The license is that of emoji-icon-font.ttf:
+    see emoji-icon-font-mit-license.txt") and gives the fontTools command that
+    produced it, and the subset relationship was CHECKED rather than taken on the
+    strength of that sentence: its `cmap` is exactly five codepoints -- U+E618
+    Android, U+E61F Windows, U+E624 GitHub, U+E625 the word `git`, U+F8FF Apple
+    -- and all five are in emoji-icon-font.ttf's `cmap` too. So no sixth licence
+    text is owed; the MIT text above discharges this face as well, which is why
+    `tools/release.ps1`'s count did not change.
+    NEW AT THE EGUI 0.38 UPGRADE, and it is the one face in this list that
+    arrived without anyone choosing it: `FontDefinitions::default()` inserts it
+    unconditionally (`epaint-0.38.1/src/text/font_definitions.rs:137-144`), where
+    0.35.0 had no such face at all. Confirmed in the built binary rather than
+    inferred from the source -- the first 64, 256 and 1024 bytes of the shipped
+    .ttf were all found in `target/debug/.../polylinker`.
+    `name` table, read from the shipped .ttf:
+      ID 1  = "emoji"        -- the family name, as in its parent
+      ID 5  = "Version 1.1"  -- the version recorded above, as in its parent
+      ID 10 = "Font generated by IcoMoon."
+      IDs 0, 7, 13 and 14 = ABSENT. No copyright, no trademark, no licence
+      string and no licence URL, exactly as in the face it was cut from.
+    Text:   the entry above. Not copied twice; a second identical file in
+            `dist/` would be two things to keep in step and one obligation.
 
   Phosphor Icons Bold      495,308 bytes   Version 2.1  (`name` ID 5)
     THE ICON FACE, ADDED 2026-07-30, and the one face in this list that is not
@@ -509,25 +554,34 @@ Noto's notice and the UFL text alone does not carry Ubuntu's.
     U+E08C ARROW_U_UP_RIGHT on Redo. 495 KB for two arrows is the trade, stated
     plainly rather than justified by listing icons nothing uses.
     MIT. Copyright (c) 2020 Phosphor Icons.
-    Font file:  egui-phosphor-0.13.0/res/Phosphor-Bold.ttf
+    Font file:  egui-phosphor-0.15.0/res/Phosphor-Bold.ttf
     sha256      10a0a1cb4f8156a420f9f84cf34c4e9871e58ed2ddea1f6a8079ad07243a7fb2
-    Delivered by: egui-phosphor 0.13.0, MIT OR Apache-2.0,
+    Delivered by: egui-phosphor 0.15.0, MIT OR Apache-2.0,
             (c) 2023 Romet Tagobert, https://github.com/amPerl/egui-phosphor
             (.crate sha256
-             249826f9529c1757d71dbbb3a22ec101b21110ab663c45fb771c2b86121379e4,
-             confirmed against index.crates.io's own cksum for 0.13.0 -- an
+             966e90c503befb165ac15d297a7b1ae6efdd57af6bed43aae1063d00eb15dd2c,
+             confirmed against index.crates.io's own cksum for 0.15.0 -- an
              independent witness, not merely a successful download;
              .cargo_vcs_info.json git sha1
-             2e7ec7ad6155cb9a5a713c9ba15f402d34c83ace).
+             a7187005cf7f55720b4b63e78c0758a67a75b1fc).
+            THE WRAPPER MOVED 0.13.0 -> 0.15.0 WITH THE EGUI 0.38 UPGRADE AND THE
+            TYPEFACE DID NOT: all five faces in `res/` are byte-identical across
+            the two versions, checked face by face, so the sha256 and the 495,308
+            above are the same measurements and not re-taken ones. Only the two
+            digests of the .crate and its git revision change, because those
+            describe the Rust code around the font.
             Taken under MIT: Apache-2.0 would add a patent grant that buys
             nothing for a font wrapper and a NOTICE-file obligation of its own.
-            The version is PINNED EXACTLY, `=0.13.0`, because a caret range lets
-            `cargo update` pull a 0.13.x whose res/*.ttf differs from the digest
+            The version is PINNED EXACTLY, `=0.15.0`, because a caret range lets
+            `cargo update` pull a 0.15.x whose res/*.ttf differs from the digest
             recorded here, and a hash that can drift from its bytes records
             nothing. `default-features = false, features = ["bold"]` is what
             keeps the other four faces out of the binary: `Variant::font_bytes`
             is a match over `#[cfg(feature = ..)]` arms, so an un-enabled
-            variant's `include_bytes!` does not exist.
+            variant's `include_bytes!` does not exist. 0.15.0 also added a
+            `subset` feature that expands to all five variants; enabling it would
+            put all five faces in the binary and make four of the digests below
+            obligations rather than records.
     Read from the .ttf's own `name` table with fontTools, not from a README:
       ID 5  = "Version 2.1"          -- the version recorded above
       ID 13 = "MIT"
@@ -569,21 +623,44 @@ Noto's notice and the UFL text alone does not carry Ubuntu's.
             the only non-zero advance in the entire printable-ASCII range -- and
             it carries a `liga` feature with 1,513 ligature rules. With Phosphor
             ahead of the text face in the Monospace chain a 60-base lowercase
-            row lays out 115.0 pt instead of 414.0, with x going backwards
-            between glyphs 5 and 6: 43 cells of drift by the end of a row, and
-            every click in the sequence view lands on the wrong base.
+            row lays out 0.00 pt instead of 414.0 -- 60 glyphs, every one of them
+            at x = 0.00 -- and every click in the sequence view lands on the
+            wrong base. That figure is RE-MEASURED UNDER EGUI 0.38 and the one
+            below it is not: under 0.35 the same row came to 115.0 pt with x
+            going backwards between glyphs 5 and 6, 43 cells of drift by the end
+            of a row. harfrust applies the zero `hmtx` advances uniformly where
+            the old shaper left some residue, so the row now stacks instead of
+            drifting.
             THAT IS WHY IT IS NOT IN EITHER TEXT CHAIN. It is registered as a
             THIRD family, `FontFamily::Name("icons")`, holding this one face and
-            appended to nothing. epaint 0.35 resolves a family by one
-            `BTreeMap::get` on the whole key and selects faces only from that
-            family's own vector (`fonts.rs:1026`, `fonts.rs:683`), and shaping
-            happens per resolved face (`text_layout.rs:1370`), so a `liga`
-            lookup in Phosphor cannot fire on a run laid out in Monospace.
+            appended to nothing. RE-READ AT EPAINT 0.38.1, WHICH REBUILT THIS
+            MACHINERY, and the containment survives for the same reason by a
+            different route: `Family::new` fills a family's chain only from
+            `providers.fonts_for_family(name)` (`text/family.rs:40-54`); the one
+            provider installed here is `FontDefinitions`, whose answer is exactly
+            `self.families.get(family)` (`text/font_definitions.rs:238-241`); and
+            `Family` is documented as "the only place that decides which face
+            renders a given char" (`text/family.rs:15-19`). Shaping then takes
+            ONE face -- `shape_text(font_face: &FontFace, ..)`
+            (`text/text_layout.rs:1642-1649`) -- so a `liga` lookup in Phosphor
+            cannot fire on a run laid out in Monospace.
+            0.38 ADDED A SECOND WAY INTO A CHAIN, and it is shut here rather than
+            absent: a `FontProvider` may DISCOVER a face for a char no installed
+            face has, and the discovery is appended to that family's chain
+            (`text/font_provider.rs:46-56`). `FontDefinitions` does not implement
+            `font_for`, so it never discovers, and the only discovering provider
+            eframe ships is its system-font one, behind the `system_fonts`
+            feature that `bins/pl-gui` deliberately does not enable. Were it
+            enabled, a system face could join the Monospace chain unasked -- it
+            could not pull Phosphor in, since no provider offers it, but it is
+            the reason that feature is named in the manifest comment and left
+            off.
             Unreachable by construction rather than by ordering -- which is the
             distinction the rejection below drew, and it still stands.
-            `egui_phosphor::add_to_fonts` IS NOT USED. At 0.13.0 it is in fact
-            harmless -- it inserts at Proportional index 1 and never touches
-            Monospace -- but it is safe only by an ordering nothing asserts, and
+            `egui_phosphor::add_to_fonts` IS NOT USED. At 0.15.0 it is in fact
+            harmless -- it inserts into Proportional at `len().min(1)` and never
+            touches Monospace -- but it is safe only by an ordering nothing
+            asserts, and
             its own changelog records shipping the dangerous ordering once
             (0.7.2 "top priority font", 0.7.3 same day "phosphor overriding some
             normal latin text glyphs"). It also panics on an empty Proportional
@@ -665,7 +742,7 @@ HOW THE OBLIGATION TRAVELS, and what is still owed.
       by which `tools/release.ps1` shipped six font licence texts for seven
       faces and none for Liberation; the array was corrected on 2026-08-04 and
       now carries all eight.
-    - It put seven faces in polylinker.exe. Ten are there, 3,387,456 bytes;
+    - It put seven faces in polylinker.exe. Eleven are there, 3,390,940 bytes;
       see the head of this section.
     - It said the GUI had no way to state its own font attribution from inside
       itself, and should have one. It has one. `bins/pl-gui/src/help.rs` is
@@ -711,8 +788,10 @@ Considered and NOT shipped
             249826f9529c1757d71dbbb3a22ec101b21110ab663c45fb771c2b86121379e4,
             confirmed against index.crates.io's own cksum for 0.13.0 -- an
             independent witness, not merely a successful download. Its egui
-            requirement is "0.35", matching this workspace; 0.12.0 requires
-            ^0.34 and would not have worked.
+            requirement is "0.35", which matched this workspace on the day; the
+            workspace is on egui 0.38 and egui-phosphor 0.15.0 now, and the live
+            entry above carries that version's digests. 0.12.0 requires ^0.34 and
+            would not have worked.
     Font:   Phosphor Icons 2.1, MIT, (c) 2020 Phosphor Icons, by Tobias Fried &
             Helena Zhang. The crate ships the 488,636-byte face with NO licence
             file beside it -- only a README URL -- and the font's own `name` ID
@@ -733,9 +812,10 @@ Considered and NOT shipped
          It is safe only by chain ordering, with nothing asserting the ordering.
          STILL TRUE, AND ANSWERED BY THE INSTALL RATHER THAN BY A CHOICE OF
          FACE. The face is in a third family and in neither text chain, so
-         there is no ordering to be safe by; the figure has since been re-
-         measured at 115.0 pt on a row that also ligates, worse than the 172.5
-         recorded here. Bold's rules cannot be spelled from the DNA alphabet,
+         there is no ordering to be safe by; the figure was re-measured at
+         115.0 pt on a row that also ligates, worse than the 172.5 recorded
+         here, and re-measured again under egui 0.38 at 0.00 pt -- 60 glyphs
+         stacked at x = 0.00, worse again. Bold's rules cannot be spelled from the DNA alphabet,
          which removes one of the two mechanisms and is not what makes it safe.
       2. The icon audit found exactly one control in the whole application where
          an icon says something a word does not: the three toolbar menus, which

@@ -197,20 +197,38 @@ const PLEX_SANS: &[u8] = include_bytes!("../fonts/IBMPlexSans-Regular.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../fonts/Inter-SemiBold.ttf");
 
 /// The icon face: Phosphor Icons 2.1 **Bold**, MIT, arriving through
-/// `egui-phosphor` 0.13.0 rather than being vendored here — the same route the
-/// four `default_fonts` faces take, and NOTICE records it the same way.
+/// `egui-phosphor` 0.15.0 rather than being vendored here — the same route the
+/// five `default_fonts` faces take, and NOTICE records it the same way.
+///
+/// The wrapper moved 0.13.0 → 0.15.0 with the egui 0.38 upgrade and the typeface
+/// did not: all five faces in its `res/` are byte-identical across the two
+/// versions, so every number below is the same measurement and not a re-taken
+/// one. 0.15.0's own `font_data()` now applies a `FontTweak` with
+/// `y_offset_factor: 0.1` ("Fixed icons being too high next to text", its
+/// changelog); this binary does not inherit it, because [`font_definitions`]
+/// builds `FontData::from_static` by hand, and that is unchanged from 0.13.0,
+/// whose `font_data()` applied no tweak at all. The nudge is for icons mixed
+/// INTO a text run, which the icon family exists to prevent.
 ///
 /// **THIS FACE IS DANGEROUS AND IS SHIPPED ANYWAY, WHICH IS ONLY DEFENSIBLE
 /// BECAUSE OF WHERE IT IS INSTALLED.** Its cmap covers all 26 lowercase letters,
 /// space and hyphen, every one of them with an `hmtx` advance of ZERO — `' '` at
 /// 512/1024 is the only non-zero advance anywhere in printable ASCII — and it
 /// carries a `liga` feature with 1,513 ligature rules on top of that. Put it in
-/// the Monospace chain ahead of Plex Mono and a 60-base lowercase row lays out
-/// 115.00 pt wide where the grid computes 414.00, with x going *backwards*
-/// between glyphs 5 and 6. `seqedit` rests on `x(base) = x0 + col * advance`, so
-/// that is 43 cells of drift by the end of a row and every click lands on the
-/// wrong base. Measured, not supposed; see [`font_definitions`] for the
-/// containment and `NOTICE` for the history.
+/// the Monospace chain ahead of Plex Mono and a 60-base lowercase row collapses
+/// where the grid computes 414.00. `seqedit` rests on
+/// `x(base) = x0 + col * advance`, so every click lands on the wrong base.
+/// Measured, not supposed; see [`font_definitions`] for the containment and
+/// `NOTICE` for the history.
+///
+/// **THE FIGURE IS WORSE UNDER EGUI 0.38 THAN THE 115.00 PT THIS LINE USED TO
+/// QUOTE.** Re-measured through the real `Fonts` with Phosphor Bold inserted at
+/// Monospace index 0: the row is **0.00 pt wide, 60 glyphs, every one of them at
+/// x = 0.00**. Under 0.35 the same row measured 115.00 pt with x going backwards
+/// between glyphs 5 and 6 — 43 cells of drift by the end of a row. harfrust
+/// applies the zero `hmtx` advances uniformly where the old shaper left some
+/// residue, so the whole row now stacks on the first base instead of drifting
+/// across it. The conclusion does not move; only the number does.
 ///
 /// BOLD RATHER THAN REGULAR, AND THE REASON IS MEASURED. Every LigatureSubst
 /// rule in all five faces was reverse-mapped through the cmap: Phosphor Regular
@@ -240,10 +258,17 @@ fn phosphor() -> &'static [u8] {
 /// [`MOLECULE_MENU`] is one: `FontFamily::Name(Arc<str>)` is a `BTreeMap` key
 /// compared by string equality, so `Name("icons")` and `Name("Icons")` are two
 /// different families — and asking for one that was never registered is not a
-/// fallback but a PANIC, `FontsImpl::font`'s
-/// `panic!("FontFamily::{family:?} is not bound to any fonts")` (epaint 0.35
-/// `fonts.rs:1031`). A typo there is a crash on first paint with no compile
-/// error anywhere.
+/// fallback. Under epaint 0.35 it was a PANIC,
+/// `panic!("FontFamily::{family:?} is not bound to any fonts")` in
+/// `FontsImpl::font`, and a typo was a crash on first paint. epaint 0.38 made
+/// the font system provider-based and demoted that line: the same message is
+/// now a `log::warn!` and the family is handed an EMPTY font list
+/// (`text/font_definitions.rs:238-241`, reached through
+/// `FontProviders::fonts_for_family`, `font_provider.rs:94-97`). So a typo
+/// here paints nothing at all rather than stopping — quieter and worse, and
+/// the same argument for one spelling, defined once. A misspelt font NAME, as
+/// against a family, is still a panic: "No font data found for {name:?}"
+/// (`font_definitions.rs:249`). Neither is a compile error.
 static ICON_FAMILY: std::sync::LazyLock<egui::FontFamily> =
     std::sync::LazyLock::new(|| egui::FontFamily::Name("icons".into()));
 
@@ -264,7 +289,7 @@ static ICON_FAMILY: std::sync::LazyLock<egui::FontFamily> =
 ///
 /// What `Heading` actually holds is dialog and window titles — "Unsaved
 /// changes", "Paste", "Write SnapGene .dna", "Cut and religate", "Design
-/// primers", "Help", "Feature 3" (egui 0.35 `containers/window.rs:1338` sets a
+/// primers", "Help", "Feature 3" (egui 0.38 `containers/window.rs:1392` sets a
 /// window title's fallback font from this style). No enzyme name reaches it.
 ///
 /// **PLEX SANS IS BEHIND IT AND IS LOAD-BEARING.** The other project's heading
@@ -320,8 +345,11 @@ fn theme_choice(p: egui::ThemePreference) -> settings::Theme {
 /// `the_icon_face_is_in_its_own_family_and_in_neither_text_chain` for the
 /// assertion.
 fn font_definitions() -> egui::FontDefinitions {
-    // `FontDefinitions::default()` is already the four `default_fonts` faces in
-    // their default order; this prepends to that rather than replacing it.
+    // `FontDefinitions::default()` is already the five `default_fonts` faces in
+    // their default order; this prepends to that rather than replacing it. FIVE
+    // AND NOT FOUR SINCE EPAINT 0.38, which added `egui-icons.ttf`, and two of
+    // the five are there only because `Cargo.toml` asks for
+    // `monochrome_emoji_fonts` — see the comment on that line.
     let mut defs = egui::FontDefinitions::default();
     for (name, bytes) in [
         ("IBMPlexMono", PLEX_MONO),
@@ -352,11 +380,12 @@ fn font_definitions() -> egui::FontDefinitions {
     // **DO NOT REPLACE THIS WITH `egui_phosphor::add_to_fonts`.** It is the
     // crate's own documented helper and it is the obvious thing to reach for,
     // and it is wrong here — not because it is unsafe today, which it is not.
-    // Read at 0.13.0 it inserts "phosphor" at Proportional index 1 and touches
-    // Monospace not at all, and measured through the real `Fonts` against this
-    // very chain it moves nothing: 414.00 pt Monospace, 329.44 pt Proportional,
-    // byte-identical to a build without it. It is refused because it is safe
-    // only by an ORDERING that nothing asserts. Index 1 is harmless purely
+    // Read at 0.15.0 it still ends in the Proportional chain and touches
+    // Monospace not at all: `add_to_fonts` now forwards to
+    // `add_font_bytes_to_fonts`, which calls `add_font_bytes_as_family` and then
+    // inserts the face into Proportional at `len().min(1)` (`src/lib.rs:34-47`).
+    // It is refused because it is safe only by an ORDERING that nothing
+    // asserts. Index 1 is harmless purely
     // because Plex Sans sits at index 0 and covers a-z; rewrite the loop above
     // to `.push(name)`, or drop the Plex Sans prepend, and every proportional
     // label in the app is handed the lowercase alphabet of a zero-advance
@@ -371,21 +400,44 @@ fn font_definitions() -> egui::FontDefinitions {
     // rather than restated, because the table has since grown to 115 and
     // nobody has re-run it; the defect does not depend on the number. `tag` is
     // an icon, and epitope tags are the most common annotation class in a
-    // plasmid. It also `Vec::insert(1, ..)`s,
-    // which panics on the empty Proportional chain a `default_fonts`-off build
-    // would have, and it hard-codes the `font_data` key with no way to name a
-    // family, so it cannot express this shape at all. Eleven lines replaced by
-    // four.
+    // plasmid. Eleven lines replaced by four.
+    //
+    // **TWO OF THE FOUR OBJECTIONS WERE FIXED UPSTREAM BETWEEN 0.13.0 AND
+    // 0.15.0, AND SAYING SO IS THE POINT OF RE-READING THE SOURCE RATHER THAN
+    // THE OLD COMMENT.** This used to add that it `Vec::insert(1, ..)`s, which
+    // panics on the empty Proportional chain a `default_fonts`-off build would
+    // have, and that it hard-codes the `font_data` key with no way to name a
+    // family. 0.14.0 added `add_font_bytes_as_family`, and the index is now
+    // `keys.len().min(1)`: neither is true any more.
+    //
+    // THE REFUSAL STANDS ON THE OTHER TWO, and `add_font_bytes_as_family` —
+    // which does not touch Proportional and is the closest thing the crate has
+    // to this shape — does not express it either. The family it registers is a
+    // CLONE OF THE PROPORTIONAL CHAIN with the icon face inserted at index
+    // `min(1)` (`src/lib.rs:58-74`), so Plex Sans sits behind the icons; a
+    // label that strays into that family renders in Plex Sans and looks
+    // very slightly wrong instead of looking broken. That is precisely the
+    // failure mode the next paragraph is built to make loud, so the helper
+    // closest to this code's shape is the one that would quietly undo it.
     //
     // ONE FACE, WITH NO TEXT FACE BEHIND IT, AND THAT IS DELIBERATE.
-    // `CachedFamily::new` looks for U+25FB and then '?' to choose a replacement
-    // face; Phosphor has neither, so it logs `Failed to find replacement
-    // characters ... Will use empty glyph` once and every family member that
-    // misses renders at zero width — "Save" laid out in this family is three
-    // glyphs and 0.00 pt wide. That is the correct behaviour and the warning is
-    // an honest signal, not a defect to silence: a label that strays into the
-    // icon family must be an obvious hole in the UI at review time rather than
-    // a slightly-wrong-looking word that ships. Do not add a text face here.
+    // **THE MECHANISM CHANGED AT EGUI 0.38 AND THE OUTCOME GOT LOUDER.** 0.35's
+    // `CachedFamily::new` looked for U+25FB and then '?' to pick a replacement
+    // face, found neither in Phosphor, logged `Failed to find replacement
+    // characters ... Will use empty glyph` once, and drew every missing member
+    // at zero width: "Save" in this family was three glyphs and 0.00 pt. 0.38
+    // has no replacement-character search at all — `Family` renders the
+    // `.notdef` glyph of the family's PRIMARY face
+    // (`epaint-0.38.1/src/text/family.rs:150-154`, reached from `resolve_slow`
+    // at `:137-144`) — so the same label measures FOUR glyphs and 14.00 pt at
+    // 14 pt: a tofu box for the `S`, which Phosphor's cmap has no entry for, and
+    // three zero-advance glyphs for `a`, `v` and `e`, which it maps to the
+    // blanks its ligatures are built from. Both figures measured through the
+    // real `Fonts`, neither inferred from the other. The intent survives the
+    // change and is better served by it: a label that strays into the icon
+    // family must be an obvious hole in the UI at review time rather than a
+    // slightly-wrong-looking word that ships, and a visible box is more obvious
+    // than nothing at all. Do not add a text face here.
     defs.families
         .insert(ICON_FAMILY.clone(), vec!["Phosphor".to_owned()]);
 
@@ -441,8 +493,12 @@ fn font_definitions() -> egui::FontDefinitions {
 /// by any ordering. See [`phosphor`] for the measurements and
 /// [`font_definitions`] for the containment. Both text chains above are exactly
 /// what they were at 7ce59c1 — verified, not assumed: the 60-base row still
-/// lays out 414.00 pt in Monospace and 329.44 pt in Proportional, to the last
-/// hundredth.
+/// lays out 414.00 pt in Monospace, to the last hundredth, and 329.81 pt in
+/// Proportional. **THE PROPORTIONAL FIGURE MOVED 0.37 PT AT THE EGUI 0.38
+/// UPGRADE** and read 329.44 until then; epaint 0.38 shapes with harfrust, and
+/// Plex Sans is the face whose advances are not a fixed grid. The monospace
+/// number, which is the one `seqedit`'s column arithmetic rests on, did not
+/// move at all.
 ///
 /// THE CARET IN [`menu_with_caret`] IS STILL A POLYGON, and that was never
 /// contingent on this. `CARET_DOWN` (U+E136) is now installed and available and
@@ -455,14 +511,26 @@ fn install_fonts(ctx: &egui::Context) {
 /// A `Context` with the shipped fonts **and the shipped `Style`** in it, which
 /// is the only kind any test that measures a glyph or a rectangle may use.
 ///
-/// **THE PASS IS NOT OPTIONAL.** `Context::set_fonts` does not install anything;
-/// it parks the definitions in `Memory::new_font_definitions` (egui 0.35
-/// `context.rs:2038`) and the next pass picks them up. A context that is built,
-/// handed the fonts and then measured without running a pass returns the DEFAULT
-/// face and looks entirely healthy doing it. That is the second way this change
-/// could have shipped a green suite that proved nothing about the binary, and it
-/// is why the `run_ui` below is part of the helper instead of being left to each
-/// caller to remember.
+/// **THE PASS NO LONGER INSTALLS THE FONTS, AND USED TO.** Until the egui 0.38
+/// upgrade `Context::set_fonts` installed nothing: it parked the definitions in
+/// `Memory::new_font_definitions` for the next pass to pick up, so a context
+/// built, handed the fonts and measured with no pass in between returned the
+/// DEFAULT face while looking entirely healthy — which is why the `run_ui`
+/// below was made part of this helper rather than left to each caller.
+///
+/// egui 0.37 closed that trap. `set_fonts` still parks the definitions and then
+/// calls `apply_font_changes_now_if_unused` (egui-0.38.1/src/context.rs:2524-2538),
+/// which applies them at once unless text has already been laid out in the
+/// current pass. Measured through this binary's own `install_fonts`, as
+/// monospace `A`'s advance over its size: a context that has never run a pass
+/// reports 0.602051, Hack's; hand it the fonts and it reports 0.600000, IBM
+/// Plex Mono's, with no pass anywhere. The pass is not what makes them take
+/// effect.
+///
+/// The `run_ui` stays regardless, because the helper's promise is a context in
+/// the state `App::new` leaves one in, and that is a context that has run. What
+/// the change costs is the comment: the pass can no longer be pointed at as the
+/// thing keeping these tests honest.
 ///
 /// **AND THE `Style` IS NOT OPTIONAL EITHER, WHICH THIS HELPER LEARNED LATE.**
 /// Until the design-system port it installed the fonts and nothing else, so
@@ -491,8 +559,54 @@ pub(crate) fn test_ctx() -> egui::Context {
         style.visuals = theme::visuals(style.visuals.dark_mode);
         theme::style(style);
     });
-    let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+    let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
     ctx
+}
+
+/// One pass of the ui, with the texture upload thrown away.
+///
+/// **EVERY TEST IN THIS BINARY GOES THROUGH THIS AND NOT `Context::run_ui`.**
+/// epaint 0.36 gave `TexturesDelta` a `Drop` that `debug_assert!`s it is empty
+/// (epaint-0.38.1/src/textures.rs:340-348, "Deltas need to be handled. If you
+/// want to drop this intentionally call `clear` before dropping"), and a test
+/// that runs a pass and discards the `FullOutput` is dropping exactly that.
+/// Upgrading to the 0.38 line turned **179** of this binary's tests red on that
+/// one assert and on nothing else.
+///
+/// Clearing is what the assert asks for, not a way around it. The delta is the
+/// font atlas on its way to the GPU; the application hands it to eframe, which
+/// uploads it, and a headless test has no GPU to upload it to. The pass still
+/// lays the text out -- which is what every glyph and rectangle measurement
+/// here reads -- and `platform_output`, `shapes` and the rest are untouched.
+///
+/// It is a method rather than a line at each call site because there were 83
+/// call sites, and the eighty-fourth would be written without it. A missing
+/// `clear` is not quiet either: the first pass that rasterises a glyph the
+/// atlas does not hold panics by name, which is how all 179 announced
+/// themselves at once.
+#[cfg(test)]
+pub(crate) trait RunHeadless {
+    fn run_headless(&self, input: egui::RawInput, f: impl FnMut(&mut Ui)) -> egui::FullOutput;
+
+    /// The same disposal for the tests that drive `begin_pass`/`end_pass` by
+    /// hand, which is how four of them reach a panel that takes a `&Context`
+    /// rather than a `&mut Ui`.
+    fn end_pass_headless(&self) -> egui::FullOutput;
+}
+
+#[cfg(test)]
+impl RunHeadless for egui::Context {
+    fn run_headless(&self, input: egui::RawInput, f: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let mut out = self.run_ui(input, f);
+        out.textures_delta.clear();
+        out
+    }
+
+    fn end_pass_headless(&self) -> egui::FullOutput {
+        let mut out = self.end_pass();
+        out.textures_delta.clear();
+        out
+    }
 }
 
 /// The toolbar menu holding the whole-molecule operations.
@@ -564,10 +678,10 @@ fn pal(ui: &Ui) -> Palette {
 /// the defect this function exists to close. `MOLECULE_MENU` above is here for
 /// the same reason.
 ///
-/// A function and not a `const`, because `egui::Id::new` is not `const fn`: it
+/// A function and not a `const`, because `egui::Id::unique` is not `const fn`: it
 /// hashes.
 fn seq_grid_id() -> egui::Id {
-    egui::Id::new("pl-sequence-grid")
+    egui::Id::unique("pl-sequence-grid")
 }
 
 /// The ink of the sequence grid's focus ring, per theme.
@@ -715,9 +829,9 @@ const ICON_SIZE: f32 = 13.0;
 /// might touch.
 ///
 /// **THE ICON IS PAINTED, NOT PASSED AS A TEXT ATOM, AND THAT IS AN
-/// ACCESSIBILITY DECISION RATHER THAN A LAYOUT ONE.** `Atoms::text()` (egui 0.35
+/// ACCESSIBILITY DECISION RATHER THAN A LAYOUT ONE.** `Atoms::text()` (egui 0.38
 /// `atomics/atoms.rs:51`) concatenates every text atom with a space and `Button`
-/// hands the result straight to `WidgetInfo::labeled` (`widgets/button.rs:401`),
+/// hands the result straight to `WidgetInfo::labeled` (`widgets/button.rs:392`),
 /// so `ui.button((icon_text, "Undo"))` gives accesskit the name
 /// `"\u{E08A} Undo"` — a Private Use Area codepoint read out to a screen-reader
 /// user. That is one of NOTICE's three recorded reasons for rejecting an icon
@@ -1079,7 +1193,7 @@ const ICON_RGBA: &[u8] = include_bytes!("../icon/polylinker-64.rgba");
 ///
 /// `IconData` holds ONE image, so the nine sizes the `.ico` carries collapse to
 /// a single compromise, and the compromise is decided by
-/// `eframe-0.35.0/src/native/app_icon.rs`. On Windows it does NOT go through
+/// `eframe-0.38.1/src/native/app_icon.rs`. On Windows it does NOT go through
 /// winit — winit's `set_window_icon` sets `ICON_SMALL` only, which is the title
 /// bar and not the taskbar, and eframe says so in a comment. It calls
 /// `GetSystemMetrics(SM_CXICON)` and `SM_CXSMICON`, **Lanczos3-resizes this
@@ -1142,7 +1256,7 @@ fn window_icon() -> egui::IconData {
 /// the first frame (see [`window_icon`]'s macOS bullet), and the tile visibly
 /// changed to a scaled-up bitmap. eframe's documented off switch is
 /// `IconData::default()` — `AppTitleIconSetter::new` reads exactly that value
-/// as "no icon" (eframe-0.35.0/src/native/app_icon.rs:17-21) — and leaving the
+/// as "no icon" (eframe-0.38.1/src/native/app_icon.rs:16-21) — and leaving the
 /// icon out of `NativeOptions` is NOT the same thing: that is the egui logo.
 /// So a bundle that declares an icon gets the empty value and keeps its own,
 /// and a bare executable, whose Dock tile would otherwise be the generic one,
@@ -1214,7 +1328,7 @@ const MIN_WINDOW: [f32; 2] = [990.0, 560.0];
 /// looks like an answer and is not.
 ///
 /// The version this reports is not this program's opinion. `egui_glow`'s painter
-/// refuses at `if gl.version().major < 2` (egui_glow-0.35.0/src/painter.rs:161),
+/// refuses at `if gl.version().major < 2` (egui_glow-0.38.1/src/painter.rs:161),
 /// and upstream's own comment on the next line names the exact case seen here --
 /// "this checks on desktop that we are not using opengl 1.1 microsoft sw
 /// rendering context". The error is therefore positive evidence that the process
@@ -1297,7 +1411,9 @@ fn renderer_plan() -> (eframe::Renderer, Option<eframe::Renderer>) {
 ///
 /// `renderer` is set explicitly and never left to `Default`: with both backends
 /// compiled in, eframe's `Renderer::default()` is `Wgpu`
-/// (eframe-0.35.0/src/epi.rs:610-613), so `..Default::default()` would quietly
+/// (eframe-0.38.1/src/epi.rs:694-698 — `wgpu` turns on
+/// `wgpu_no_default_features`, and that arm is the one that picks "the better
+/// of the two"), so `..Default::default()` would quietly
 /// move every platform onto the backend that exists here only as a fallback.
 fn start(renderer: eframe::Renderer) -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -1341,10 +1457,10 @@ fn main() -> std::process::ExitCode {
 
     // Retrying is sound because eframe caches its winit `EventLoop` in a
     // thread-local and reuses it -- `with_event_loop` in
-    // eframe-0.35.0/src/native/run.rs, "we can support closing and opening an
+    // eframe-0.38.1/src/native/run.rs, "we can support closing and opening an
     // eframe window multiple times". winit's own once-per-process guard is
     // therefore never reached by the second call. It also depends on
-    // `run_and_return` staying true (epi.rs:440, the default), or the first
+    // `run_and_return` staying true (epi.rs:519, the default), or the first
     // attempt would take the process down rather than return its error.
     let Some(second) = fallback.filter(|_| is_backend_failure(&first_err)) else {
         report_startup_failure(&first_err.to_string());
@@ -3455,7 +3571,8 @@ impl App {
             // menu rather than not open at all.
             let _ = macmenu::install();
         }
-        // Styles are per-theme in egui 0.35, so BOTH are built rather than one
+        // Styles are per-theme in egui 0.38 (`Options::dark_style` and
+        // `light_style`, `context.rs:2664-2683`), so BOTH are built rather than one
         // being stamped over whichever the user's system asks for. The closure
         // runs once per theme and `style.visuals.dark_mode` says which is being
         // visited, so the two are never confused for each other.
@@ -5636,7 +5753,7 @@ impl App {
         let mut cancel = false;
         let mut discard = false;
         let mut save = false;
-        egui::Modal::new(egui::Id::new("pl-unsaved-changes")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("pl-unsaved-changes")).show(ctx, |ui| {
             ui.set_max_width(520.0);
             ui.heading("Unsaved changes");
             ui.add_space(6.0);
@@ -5830,7 +5947,7 @@ impl App {
         else {
             return;
         };
-        egui::Modal::new(egui::Id::new("pl-dna-lossiness")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("pl-dna-lossiness")).show(ctx, |ui| {
             ui.set_max_width(560.0);
             ui.heading("Write SnapGene .dna");
             ui.add_space(6.0);
@@ -6235,32 +6352,36 @@ impl eframe::App for App {
         // A dropped *folder* indexes it. Before, a folder went to `load` and
         // came back as a read error, which is a poor answer to an unambiguous
         // gesture.
+        // A DROP ALWAYS HAS A PATH NOW, and that is a narrowing of the type
+        // rather than of what this program can be handed. egui 0.38 made
+        // `DroppedFile` a trait: `path` is a method returning `&Path` where it
+        // was an `Option<PathBuf>` field, and `name` and `bytes` are gone from
+        // the struct this used to match on.
+        //
+        // What that deleted here is the `bytes` arm, and it was unreachable on
+        // this platform in BOTH versions -- measured at the source on each side
+        // rather than reasoned about. egui-winit 0.35.0 answered
+        // `WindowEvent::DroppedFile(path)` with
+        // `DroppedFile { path: Some(path.clone()), ..Default::default() }`
+        // (lib.rs:457-462), so `bytes` was `None` on every native drop and the
+        // arm never ran; 0.38.1 answers the same event with
+        // `NativeFile { path }`, whose `bytes()` is `std::fs::read` of that
+        // same path (egui-winit-0.38.1/src/dropped_file.rs). A desktop drop was
+        // a path before and is a path now.
+        //
+        // So no capability is lost. The arm described a WEB drop -- a browser
+        // hands over bytes and no local path -- and this binary is not the web
+        // build. Had it ever run it would have titled the document `f.name`,
+        // which `..Default::default()` left as the empty string.
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if let Some(f) = dropped.first() {
-            if let Some(path) = &f.path {
-                if path.is_dir() {
-                    self.scan = Some(library::start(path.clone()));
-                    self.tab = Tab::Library;
-                    self.error = None;
-                } else {
-                    self.load(path.clone());
-                }
-            } else if let Some(bytes) = &f.bytes {
-                match Document::from_bytes(bytes, f.name.clone(), None) {
-                    Ok(d) => {
-                        let what = describe(d.molecule(), d.format);
-                        self.take_over(d, what, None);
-                    }
-                    // Same rule as `load`'s Err arm: an unreadable payload is
-                    // not a reason to destroy the document that IS open.
-                    Err(e) => {
-                        if self.document().is_some() {
-                            self.notice = Some(e);
-                        } else {
-                            self.error = Some(e);
-                        }
-                    }
-                }
+            let path = f.path().to_path_buf();
+            if path.is_dir() {
+                self.scan = Some(library::start(path));
+                self.tab = Tab::Library;
+                self.error = None;
+            } else {
+                self.load(path);
             }
         }
 
@@ -6616,8 +6737,9 @@ impl App {
         //
         // This was `ctx.memory(|m| m.focused()).is_some()`, and elsewhere in
         // this file the reasoning is written out as "`Button` never takes
-        // keyboard focus". That is false in egui 0.35: `Button` is built with
-        // `.sense(Sense::click())` and `Sense::click()` is `CLICK | FOCUSABLE`,
+        // keyboard focus". That is false in egui 0.38: `Button` is built with
+        // `.sense(Sense::click())` (`widgets/button.rs:63`) and `Sense::click()`
+        // is `CLICK | FOCUSABLE` (`sense.rs:60-61`),
         // so every button in the toolbar is in the tab order. One Tab, and
         // Ctrl+Z, Ctrl+Y, Ctrl+O and Ctrl+S were dead for the rest of the
         // session with nothing on screen to say why. The map was a shorter path
@@ -6869,7 +6991,7 @@ impl App {
         // Taken out of the closure, because `self` is borrowed by it. The same
         // shape every other deferred action in this function uses.
         let mut example_from_menu = false;
-        egui::Panel::top(egui::Id::new("toolbar")).show(ui, |ui| {
+        egui::Panel::top(egui::Id::unique("toolbar")).show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 // Three runs, separated: what goes in and out as a molecule,
@@ -7289,6 +7411,23 @@ impl App {
                 // while the status read "SnapGene .dna · 8,117 bp · cir". They
                 // were not competing for the space, they were both taking it.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // DEPRECATED IN EGUI 0.38, AND KEPT, because the reason the
+                    // deprecation gives is already answered one menu down.
+                    // egui's note reads "Use `global_theme_preference_buttons`
+                    // instead: it also covers following the system theme"
+                    // (`widgets/mod.rs:156`), and the replacement is a row of
+                    // THREE buttons — dark, light, follow — where this is one
+                    // glyph, in the one part of the toolbar whose comment above
+                    // records a measured fight for the right edge at the app's
+                    // own `min_inner_size`. The route back to the desktop's
+                    // theme is "Follow the desktop's theme" in the overflow
+                    // menu, shown only when it would do something; see the
+                    // comment on it, which is where this port decided that
+                    // rather than widening the switch. Inlining the one-glyph
+                    // widget instead is not open either: it is
+                    // `Theme::small_toggle_button`, `pub(crate)` in egui
+                    // (`memory/theme.rs:41`).
+                    #[allow(deprecated)]
                     egui::global_theme_preference_switch(ui);
                     // egui's switch writes straight into `Options` and nothing
                     // else, and this application has `eframe/persistence` off
@@ -8316,7 +8455,7 @@ impl App {
         // stored default into `r`. So `.default_size(w).size_range(lo..=hi)`
         // clamps a restored 1,900 into the range, and the other order lets it
         // blow the maximum open.
-        let r = egui::Panel::right(egui::Id::new("details"))
+        let r = egui::Panel::right(egui::Id::unique("details"))
             .resizable(true)
             .default_size(self.layout.panel_w.unwrap_or(Self::DEF_PANEL))
             .size_range(Self::MIN_PANEL..=max_panel)
@@ -8328,6 +8467,24 @@ impl App {
                 // the minimum could not go below 360 and the splitter could not
                 // be used to give the *map* more room, which is half the point.
                 ui.horizontal_wrapped(|ui| {
+                    // 7, not the 8 the theme pins, and MEASURED rather than
+                    // nudged: egui 0.38 allocates a button `galley + 2 *
+                    // button_padding.x`, where 0.35 allocated `galley + 2 *
+                    // button_padding.x - 2`. The same eight labels, the same
+                    // galleys to three decimals (`Features` 55.062, `Sequence`
+                    // 62.188, `File` 22.812 in both), and 2 pt more per chip:
+                    // 16 pt across the strip, against the ~9 pt of slack the
+                    // eight had at `DEF_PANEL`, plus the 1 pt the panel now
+                    // yields to its own separator line. So the upgrade wrapped
+                    // "File" onto a second row at the width the app opens at.
+                    // 7 reproduces the 0.35 chip exactly and hands the slack
+                    // back; it is scoped to this `Ui`, so no other button in
+                    // the app is touched. See
+                    // `the_view_tabs_sit_on_one_row_at_the_default_panel_width`,
+                    // which is about the number of rows and not about this
+                    // number, so the next 2 pt egui adds gets caught here
+                    // rather than three panels away.
+                    ui.spacing_mut().button_padding.x = 7.0;
                     for (tab, label) in [
                         (Tab::Features, "Features"),
                         (Tab::Library, "Library"),
@@ -9793,7 +9950,7 @@ impl App {
                 .corner_radius(6.0)
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("⚠").color(pal(ui).warn).strong());
+                        ui.label(RichText::new(HIDDEN_CUTS_WARN).color(pal(ui).warn).strong());
                         ui.label(
                             RichText::new(format!(
                                 "{} more cut site{} hidden by “{}”, across {} enzyme{}.",
@@ -10175,10 +10332,10 @@ impl App {
 
         let mut step: i64 = 0;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("◀").clicked() {
+            if ui.button(TRACE_BACK).clicked() {
                 step = -1;
             }
-            if ui.button("▶").clicked() && last < n_bases {
+            if ui.button(TRACE_FWD).clicked() && last < n_bases {
                 step = 1;
             }
             ui.label(
@@ -10735,13 +10892,13 @@ impl App {
         }
         let mut step: i8 = 0;
         let mut close = false;
-        egui::Panel::top(egui::Id::new("pl-find")).show(ui, |ui| {
+        egui::Panel::top(egui::Id::unique("pl-find")).show(ui, |ui| {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Find").strong());
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.find.query)
-                        .id(egui::Id::new("pl-find-query"))
+                        .id(egui::Id::unique("pl-find-query"))
                         .hint_text("bases, IUPAC codes allowed")
                         // Bases, and the box the user compares against the
                         // sequence pane -- which is monospaced.
@@ -10964,7 +11121,7 @@ impl App {
             ui.label(RichText::new("Oligo").strong());
             ui.add(
                 egui::TextEdit::singleline(&mut self.primers.query)
-                    .id(egui::Id::new("pl-primer-query"))
+                    .id(egui::Id::unique("pl-primer-query"))
                     .hint_text("paste a primer, 5' -> 3'")
                     .font(egui::TextStyle::Monospace)
                     // Floored, because `available_width() - 70` goes NEGATIVE
@@ -11843,6 +12000,32 @@ impl App {
                     })
                 });
                 if let Some(o) = offset {
+                    // NO RUBBER BAND ON THE FRAME THE OFFSET IS OVERRIDDEN, and
+                    // this is a fix rather than a preference. egui clamps an
+                    // offset against `ScrollArea`'s `state.max_offset`, which is
+                    // "the largest valid offset, AS OF LAST FRAME"
+                    // (`scroll_area.rs:36`) — last frame's content size, which
+                    // is the OLD row width. Halving the row width doubles the
+                    // content, so the anchor computed for the new width is up to
+                    // half a file past the old end; `AxisPhysics::step`
+                    // (`scroll_physics.rs:131-152`) reads that as an overscroll,
+                    // springs the offset back towards the stale edge and leaves
+                    // a velocity behind, and the NEXT frame — where the maximum
+                    // is fresh and the overscroll is gone — coasts on that
+                    // velocity for `decay_time`, 0.5 s.
+                    //
+                    // MEASURED on the user's 8,117 bp file, parked at the end at
+                    // 60 bases a row and dragged to 30: the view left base 7,260
+                    // and walked backwards exactly two rows EVERY frame —
+                    // 7,230, 7,170, 7,110, 7,050, 6,990, 6,930 — and 30 idle
+                    // frames beforehand did not spend it, because the end stop
+                    // holds the momentum until the reflow releases it. One
+                    // frame's suppression is enough: with `rubber_band` false
+                    // the overscroll is simply not sprung, the velocity stays
+                    // zero, and the frame after sees a fresh maximum the anchor
+                    // is inside. The elastic bounce is kept for every ordinary
+                    // frame, which is the one the user actually feels.
+                    ui.spacing_mut().scroll.kinetic.rubber_band = false;
                     area = area.vertical_scroll_offset(o);
                 }
                 area.show_rows(ui, row_h, rows, |ui, range| {
@@ -13287,7 +13470,7 @@ impl App {
         let mut copy_protein = false;
 
         let readout =
-            egui::Panel::bottom(egui::Id::new("seq-readout"))
+            egui::Panel::bottom(egui::Id::unique("seq-readout"))
                 .resizable(false)
                 .show(ui, |ui| {
                     // The height is given, not taken. A `right_to_left(Align::Center)`
@@ -13386,9 +13569,11 @@ impl App {
                             );
                             if !has_sel {
                                 // `on_disabled_hover_text`, not `on_hover_text`:
-                                // egui 0.35's `on_hover_text` goes through
-                                // `Tooltip::for_enabled` (response.rs:707 ->
-                                // :646), so on a DISABLED widget it shows
+                                // egui 0.38's `on_hover_text` goes through
+                                // `Tooltip::for_enabled` (`response.rs:814` ->
+                                // `:750-752` -> `containers/tooltip.rs:54-60`,
+                                // which gates on `response.enabled()`), so on a
+                                // DISABLED widget it shows
                                 // nothing at all. A hint explaining why a button
                                 // is greyed out, attached in a way that cannot
                                 // be seen while it is greyed out, is the one
@@ -14382,7 +14567,7 @@ impl App {
         //
         // This read `m.focused().is_some()`, and the grid is a focusable
         // widget: `sequence_tab` allocates it `Sense::click_and_drag()`, which
-        // in egui 0.35 is `CLICK | FOCUSABLE | DRAG` (`sense.rs`), and
+        // in egui 0.38 is `CLICK | FOCUSABLE | DRAG` (`sense.rs:81-82`), and
         // `Context::create_widget` puts every focusable widget into the tab
         // order. So Tab could land on the grid — MEASURED at 189be8a as the
         // fifteenth press from a fresh window — and the instant it did, this
@@ -15306,7 +15491,7 @@ impl App {
                 // `pane` still has to be interacted with: without a hovered
                 // response the map has no cursor icon and no hover state at
                 // all.
-                ui.interact(pane, ui.id().with("map-tip"), Sense::hover())
+                ui.interact(pane, ui.scope_id().with("map-tip"), Sense::hover())
                     .on_hover_text_at_pointer(text);
             }
         }
@@ -15735,7 +15920,7 @@ impl App {
         let active = self.bench.active();
         let mut go: Option<usize> = None;
         let mut shut: Option<usize> = None;
-        egui::Panel::top(egui::Id::new("tabs")).show(ui, |ui| {
+        egui::Panel::top(egui::Id::unique("tabs")).show(ui, |ui| {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 for (i, (title, unsaved)) in titles.iter().enumerate() {
@@ -16469,7 +16654,7 @@ impl App {
         // `Button` registers focus interest without ever taking focus, so the
         // document behind this one stayed fully live: the caret could be moved,
         // and the toolbar clicked, between the question and the answer.
-        egui::Modal::new(egui::Id::new("pl-paste-consent")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("pl-paste-consent")).show(ctx, |ui| {
             ui.set_max_width(520.0);
             ui.heading("Paste");
             ui.add_space(6.0);
@@ -16584,7 +16769,7 @@ impl App {
         };
         let mut cancel = false;
         let mut create = false;
-        egui::Modal::new(egui::Id::new("pl-new-document")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("pl-new-document")).show(ctx, |ui| {
             ui.set_max_width(560.0);
             ui.heading("New molecule");
             ui.add_space(6.0);
@@ -16905,6 +17090,28 @@ pub const HISTORY_HERE: &str = "▶";
 
 /// "There are more coordinates than the four shown", set `.monospace()`.
 pub const MORE_MARK: &str = "…";
+
+/// The hidden-cut-sites warning marker, drawn PROPORTIONALLY in the enzyme
+/// panel's warning frame.
+///
+/// A constant for the same reason as the two above, and one more: U+26A0 is in
+/// NEITHER vendored Plex face and in neither Hack nor Ubuntu Light. It is served
+/// only from Noto Emoji or emoji-icon-font, and the egui 0.38 upgrade is what
+/// made that sentence load-bearing rather than a curiosity -- see
+/// [`the_proportional_face_has_every_glyph_the_app_sets_in_it`].
+pub const HIDDEN_CUTS_WARN: &str = "⚠";
+
+/// The Sanger trace pager's two buttons, drawn PROPORTIONALLY.
+///
+/// U+25C0 has the same single-supplier problem as [`HIDDEN_CUTS_WARN`]. U+25B6
+/// is the same character as [`HISTORY_HERE`] and is NOT the same constant,
+/// because that one is set `.monospace()` and reaches Hack while this one does
+/// not: the two families have different answers for it, which is exactly the
+/// distinction a shared constant would hide.
+pub const TRACE_BACK: &str = "◀";
+
+/// See [`TRACE_BACK`].
+pub const TRACE_FWD: &str = "▶";
 
 /// "98.7% identity · 100% coverage", and **never one without the other**.
 ///
@@ -18513,52 +18720,54 @@ mod tests {
 
     /// Whether `c` set in `family` at `size` really draws as a tofu box.
     ///
-    /// **`Fonts::has_glyphs` is not this question and must not be used for it.**
-    /// epaint 0.35 implements it as `resolve_face(c) != replacement_face_key`
-    /// (`font.rs:722`), with its own `TODO` beside it admitting a false negative —
-    /// and the false negative is not an edge case here, it is the whole primary
-    /// face. `CachedFamily::new` picks the replacement face by asking which face in
-    /// the chain first has U+25FB `◻`; for Monospace that is **Hack**, so
-    /// `has_glyphs` answers *false* for every character Hack owns. Measured through
-    /// it: U+2192, U+2190, U+00B7, U+2026 and U+2014 all report "missing" from the
-    /// monospace face that in fact draws all five, while U+26A0 — which Hack really
-    /// does lack — reports present. It is inverted for exactly the family ITEM 2
-    /// changes.
+    /// **THIS ASKS `Fonts::has_glyph`, AND UNTIL THE 0.38 UPGRADE IT WAS
+    /// FORBIDDEN TO.** The comment here used to say, at length, that
+    /// `has_glyphs` "is not this question and must not be used for it", and it
+    /// was right about epaint 0.35: that implementation was
+    /// `resolve_face(c) != replacement_face_key`, which answers *false* for
+    /// every character the family's own replacement face owns. For Monospace
+    /// that face was Hack, so it called U+2192, U+2190, U+00B7, U+2026 and
+    /// U+2014 missing from a face that draws all five, while reporting U+26A0 —
+    /// which Hack really does lack — present. Inverted, for exactly the family
+    /// the sequence grid is set in.
     ///
-    /// It fails the other way too. In Proportional the replacement face comes out
-    /// NotoEmoji, so `has_glyphs` calls U+26A0 missing when NotoEmoji draws it, and
-    /// U+26A0 is the warning banner's marker. A gate built on it raises false alarms
-    /// and, worse, misses.
+    /// epaint 0.38.1 implements it instead as `resolve_face(family, c)` followed
+    /// by `face.glyph_id_resolution(c).is_some()` (`text/fonts.rs:711-717`) — a
+    /// cmap lookup down the real fallback chain, with no replacement face in it.
+    /// Measured against `Fonts::characters`, which names the face that owns each
+    /// character, over eleven characters in both families: the two agree
+    /// everywhere. U+2192, U+2190, U+00B7, U+2026, U+2014 and `A` come back
+    /// present with their owners listed (IBMPlexMono/Hack/Ubuntu-Light in
+    /// Monospace, IBMPlexSans/Ubuntu-Light in Proportional); U+26A0, U+4E2D,
+    /// U+E000 and U+10FFFF come back absent with an empty owner list. The six
+    /// disagreements the old comment recorded are gone.
     ///
-    /// So ask the ATLAS instead, through the real layout path. A character no face
-    /// supports is rendered as `replacement_char` — `Font::glyph_info` falls back to
-    /// it explicitly — and the substitute therefore lands on the same rasterised
-    /// glyph in the font texture. Comparing `uv_rect` against `◻`'s own is exact,
-    /// needs no font table parsing, and follows the fallback chain wherever it goes.
-    /// Verified against the four embedded faces' `cmap`s with fontTools: this agrees
-    /// with them on all twelve characters tried, where `has_glyphs` disagrees on six.
+    /// **AND THE OLD MECHANISM HAD TO GO, rather than merely being allowed to
+    /// stay.** It compared a character's atlas `uv_rect` against U+25FB's, on
+    /// the premise that anything no face supports is substituted by that
+    /// character and so lands on its rasterised glyph. epaint 0.37 ended the
+    /// premise: a character no face has now draws the face's own `.notdef`
+    /// glyph (`GlyphId::NOTDEF`, `text/text_layout.rs:351-353`), and U+25FB is
+    /// just a character again. Hack owns it — measured, `characters()` lists
+    /// `["Hack"]` — so in Monospace the reference glyph became a real square,
+    /// nothing compared equal to it, and the oracle reported U+4E2D and U+26A0
+    /// as PRESENT. It failed the safe way round only in Proportional, where no
+    /// face has U+25FB and the comparison still happened to work.
+    ///
+    /// The `GlyphRasterizer` caveat on `has_glyph` — that a character it calls
+    /// absent may still be drawn by a rasterizer or a font provider — does not
+    /// reach this binary: none is registered, and eframe's `system_fonts` is
+    /// deliberately not enabled (see `bins/pl-gui/Cargo.toml`). The four
+    /// embedded faces are the whole chain, so what this answers about them is
+    /// what a user sees.
     fn renders_as_tofu(ctx: &egui::Context, family: egui::FontFamily, size: f32, c: char) -> bool {
-        let uv = |s: &str| {
-            let job = egui::text::LayoutJob::simple_singleline(
-                s.to_string(),
-                egui::FontId::new(size, family.clone()),
-                egui::Color32::WHITE,
-            );
-            let g = ctx.fonts_mut(|f| f.layout_job(job));
-            let r = g.rows[0].glyphs[0].uv_rect;
-            // The atlas rect as plain numbers, so this needs no path to `UvRect`
-            // (epaint 0.35 does not re-export it) and reads as what it is.
-            (r.min, r.max, r.offset, r.size)
-        };
-        // U+25FB is `CachedFamily::new`'s `PRIMARY_REPLACEMENT_CHAR`. Nothing in this
-        // app draws it, so a match can only mean substitution.
-        uv(&c.to_string()) == uv("\u{25FB}")
+        !ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::new(size, family), c))
     }
 
     #[test]
     fn the_tofu_oracle_answers_both_ways_before_anything_relies_on_it() {
         let ctx = test_ctx();
-        // A CJK ideograph is in none of the four embedded faces, in either family.
+        // A CJK ideograph is in none of the five embedded faces, in either family.
         for fam in [egui::FontFamily::Monospace, egui::FontFamily::Proportional] {
             assert!(
                 renders_as_tofu(&ctx, fam.clone(), 11.0, '\u{4E2D}'),
@@ -18791,7 +19000,10 @@ mod tests {
     /// Both are drawn PROPORTIONALLY — `sequence_tab` sets them with
     /// `RichText::new(msg).size(11.0)` and no `.monospace()` — and U+25B8 is
     /// present in Hack and in NOTHING else compiled into this binary. Measured
-    /// with fontTools over the four faces `eframe`'s `default_fonts` embeds:
+    /// with fontTools over the faces `eframe`'s `default_fonts` embeds — four of
+    /// them when this was written, five since epaint 0.38 added `egui-icons.ttf`,
+    /// whose whole cmap is five Private-Use codepoints and so changes no line of
+    /// it:
     ///
     ///   U+25B8  Ubuntu-Light MISSING · Hack yes · NotoEmoji MISSING · emoji-icon MISSING
     ///
@@ -18862,7 +19074,9 @@ mod tests {
     /// ITEM 2's subject is the MONOSPACE face, and six non-ASCII characters are set
     /// in it.
     ///
-    /// Measured against the four embedded faces' `cmap`s with fontTools, and the
+    /// Measured against the embedded faces' `cmap`s with fontTools — four of them
+    /// then, five since epaint 0.38, and the fifth holds five PUA codepoints and
+    /// moves no row below — and the
     /// first two lines are why this is not a formality:
     ///
     ///   U+2192 `→`  Plex Mono yes · Plex Sans yes · Hack yes · the rest MISSING
@@ -18953,6 +19167,67 @@ mod tests {
         }
     }
 
+    /// The proportional sibling of the test above, and it exists because THE EGUI
+    /// 0.38 UPGRADE TOOK TWO FACES OUT OF BOTH CHAINS WITHOUT SAYING SO.
+    ///
+    /// `epaint_default_fonts` 0.35.0 embedded four faces unconditionally. 0.38.1
+    /// embeds Hack, Ubuntu Light and a new 3,484-byte `egui-icons.ttf`, and puts
+    /// Noto Emoji and emoji-icon-font behind a `monochrome_emoji_fonts` feature
+    /// that is OFF by default -- both inserts sit inside one
+    /// `#[cfg(feature = "monochrome_emoji_fonts")]` block
+    /// (`epaint-0.38.1/src/text/font_definitions.rs:146-164`), and the fallback
+    /// list at `:168-171` is `["egui-icons"]` alone without it. Nothing in the
+    /// build breaks when they go: the chains get shorter, and every glyph an
+    /// earlier face covers is unaffected.
+    ///
+    /// What is affected is every character those two faces ALONE supplied.
+    /// Measured from all five remaining faces' own `cmap`s against the two
+    /// dropped ones: of the characters this binary contains, U+26A0, U+25C0 and
+    /// U+25B6 are drawn by the application and are in none of IBM Plex Sans,
+    /// Ubuntu Light or egui-icons. U+2318 is in that set too and is deliberately
+    /// NOT asserted here: every ⌘ in this binary is in a comment or in a
+    /// `macmenu` table that AppKit draws with the SYSTEM font, so a test naming
+    /// it would be asserting something egui never does. U+FF21 is in the set and
+    /// is in a comment in `seqedit.rs` about not transliterating it.
+    ///
+    /// PROVEN TO FAIL on the 0.38 upgrade before `monochrome_emoji_fonts` was
+    /// asked for in `Cargo.toml`, which is the whole reason that line exists:
+    ///
+    /// ```text
+    /// U+26A0 '⚠' has no glyph in the PROPORTIONAL face, so the enzyme panel's
+    /// hidden-cut-sites warning marker renders as a tofu box
+    /// ```
+    ///
+    /// It stopped at the first of the three, as an assertion does; the other two
+    /// were measured from the `cmap`s rather than inferred from the panic.
+    #[test]
+    fn the_proportional_face_has_every_glyph_the_app_sets_in_it() {
+        let ctx = test_ctx();
+        // The premise, as in `the_feature_editors_own_glyphs_are_in_the_face_that_draws_them`:
+        // the oracle really does say no to something, so a pass cannot be blindness.
+        assert!(
+            renders_as_tofu(&ctx, egui::FontFamily::Proportional, 11.0, '\u{25B8}'),
+            "U+25B8 is drawable after all, so this test proves nothing"
+        );
+        for (s, why) in [
+            (
+                HIDDEN_CUTS_WARN,
+                "the enzyme panel's hidden-cut-sites warning marker",
+            ),
+            (TRACE_BACK, "the Sanger trace pager's back button"),
+            (TRACE_FWD, "the Sanger trace pager's forward button"),
+        ] {
+            for c in s.chars() {
+                assert!(
+                    !renders_as_tofu(&ctx, egui::FontFamily::Proportional, 11.0, c),
+                    "U+{:04X} {c:?} has no glyph in the PROPORTIONAL face, so {why} \
+                     renders as a tofu box",
+                    c as u32
+                );
+            }
+        }
+    }
+
     /// THE LIGATURE GATE. A row of bases must SHAPE to one glyph per base, all on
     /// one pitch.
     ///
@@ -18966,12 +19241,16 @@ mod tests {
     ///
     /// The row is painted as ONE shaped run: `row_text` builds all sixty characters
     /// and `main.rs` draws them in a single `painter.text` call, which goes
-    /// `layout_no_wrap` -> `layout_job` -> `shape_text` -> `shaper.shape(buffer, &[])`
+    /// `layout_no_wrap` -> `layout_job` -> `shape_text` ->
+    /// `harfrust::shape(&shaper_font, buffer, harfrust::ShapeOptions::new())`
     /// — an EMPTY user-feature list, so harfrust's defaults govern and `liga`,
     /// `clig`, `calt`, `rlig`, `rclt` and `kern` are all on. There is no knob to turn
     /// them off: `TextOptions`, `FontTweak` and `TextFormat` carry no feature list
     /// (`coords` is variable-font axes, not GSUB), so the only route is a face that
-    /// does not ligate. Verified at source in epaint 0.35. `layout_job` here is the
+    /// does not ligate. Verified at source in epaint 0.38.1
+    /// (`text/text_layout.rs:1666`, the one and only `ShapeOptions` in the crate);
+    /// under 0.35 the same call read `shaper.shape(buffer, &[])`, a different
+    /// spelling of the same empty list. `layout_job` here is the
     /// same entry point the painter uses, so this asks the shaper the app's own
     /// question.
     ///
@@ -19383,18 +19662,29 @@ mod tests {
     /// later drops the install from `test_ctx`, or the fonts stop reaching the
     /// context, this goes red rather than the whole suite going quietly stale.
     ///
-    /// It also pins the deferred-effect trap. `set_fonts` does not install
-    /// anything: it parks the definitions in `Memory::new_font_definitions`
-    /// (`context.rs:2038`) for the next pass to pick up. The third measurement
-    /// below is a context that was handed the fonts and then measured with NO
-    /// pass in between, and it still reports Hack's advance.
+    /// **IT ALSO PINS WHEN `set_fonts` TAKES EFFECT, AND THAT RULE CHANGED
+    /// UNDER IT.** This test used to assert that a context handed the fonts and
+    /// measured with no pass in between still reported Hack's advance, because
+    /// `set_fonts` only parked the definitions in `Memory::new_font_definitions`
+    /// for the next pass. Upgrading to egui 0.38 turned that assertion red at
+    /// 0.600000, with the message it was given for exactly this: the fonts had
+    /// taken effect immediately.
+    ///
+    /// egui 0.37 added `apply_font_changes_now_if_unused`
+    /// (egui-0.38.1/src/context.rs:2580-2591), which applies parked definitions
+    /// at once unless text has already been laid out in the current pass. So
+    /// both arms are measured below rather than the one that used to be true --
+    /// immediate with nothing laid out, deferred once something has been --
+    /// which is a narrower claim than the old one and a falsifiable one. The
+    /// deferral is still reachable, so the trap is not gone, only moved to the
+    /// case where a caller sets fonts in the middle of drawing.
     #[test]
     fn the_test_context_installs_the_faces_the_binary_ships() {
         let id = egui::FontId::monospace(11.5);
         let width = |ctx: &egui::Context| ctx.fonts_mut(|f| f.glyph_width(&id, 'A')) / 11.5;
 
         let bare = egui::Context::default();
-        let _ = bare.run_ui(egui::RawInput::default(), |_| {});
+        let _ = bare.run_headless(egui::RawInput::default(), |_| {});
         let before = width(&bare);
         let after = width(&test_ctx());
 
@@ -19415,20 +19705,34 @@ mod tests {
              does not ship"
         );
 
-        // And the pass is what makes it take effect, not the call. One pass first,
-        // because a context that has never run has no font set at all and
-        // `glyph_width` panics rather than answering — which is its own small proof
-        // that measuring and installing are separate events.
-        let deferred = egui::Context::default();
-        let _ = deferred.run_ui(egui::RawInput::default(), |_| {});
-        install_fonts(&deferred);
-        let no_pass = width(&deferred);
+        // Arm one: nothing has been laid out, so the call takes effect on its own.
+        // No pass anywhere in this context, which is the strongest form of it.
+        let at_once = egui::Context::default();
+        install_fonts(&at_once);
+        let no_pass = width(&at_once);
         assert!(
-            (no_pass - 0.602_051).abs() < 1e-4,
-            "a `set_fonts` with no pass after it measured {no_pass}, so it took effect \
-             immediately -- egui changed, and `test_ctx`'s `run_ui` is no longer what \
-             is keeping the tests honest. Check `Memory::new_font_definitions` before \
-             deleting anything."
+            (no_pass - 0.600_000).abs() < 1e-4,
+            "a `set_fonts` with nothing laid out measured {no_pass}, not Plex's 0.600000 \
+             -- it went back to waiting for a pass. Check \
+             `apply_font_changes_now_if_unused` before changing this."
+        );
+
+        // Arm two: text first, THEN the call, in one pass -- the case the
+        // deferral still covers. Measured after that pass has ended, so a reader
+        // cannot mistake this for the fonts never arriving: they arrive, one
+        // pass late, and `late` is laid out with the face it started with.
+        let late = egui::Context::default();
+        let mut out = late.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("laid out before the fonts are set");
+            install_fonts(ui.ctx());
+        });
+        out.textures_delta.clear();
+        let deferred = width(&late);
+        assert!(
+            (deferred - 0.602_051).abs() < 1e-4,
+            "a `set_fonts` issued after text was laid out measured {deferred}, not Hack's \
+             0.602051 -- egui now applies it mid-pass, and anything that lays out text \
+             before installing its fonts changed behaviour"
         );
     }
 
@@ -19451,10 +19755,11 @@ mod tests {
     #[test]
     fn the_test_context_installs_the_style_the_binary_ships() {
         let bare = egui::Context::default();
-        let _ = bare.run_ui(egui::RawInput::default(), |_| {});
+        let _ = bare.run_headless(egui::RawInput::default(), |_| {});
         let ctx = test_ctx();
 
-        // Both themes carry their own `Style` in egui 0.35, and `App::new`
+        // Both themes carry their own `Style` in egui 0.38
+        // (`Options::dark_style`/`light_style`, `context.rs:2664-2683`), and `App::new`
         // writes both; the dark one is asked for here because `theme(&ctx)`
         // reports Dark by default and a test that read the other could pass on
         // a style the window never shows.
@@ -19569,7 +19874,7 @@ mod tests {
             assert!(
                 banned.is_empty(),
                 "the monospace face advertises {} in {}, which harfrust applies by \
-                 default and egui 0.35 cannot switch off. A ligature collapses two \
+                 default and egui 0.38 cannot switch off. A ligature collapses two \
                  glyphs into one advance, so x(base) = x0 + col * advance stops being \
                  true and a click lands on the wrong base.",
                 sfnt::show(&banned),
@@ -19585,7 +19890,7 @@ mod tests {
             assert!(
                 live.is_empty(),
                 "in {} the monospace face has a rule behind {} that can fire on a run \
-                 of printable ASCII. harfrust turns that feature on and egui 0.35 \
+                 of printable ASCII. harfrust turns that feature on and egui 0.38 \
                  cannot switch it off, so the shaper may substitute or reposition \
                  inside a sequence row: x(base) = x0 + col * advance stops being true \
                  and a click lands on the wrong base.",
@@ -19628,7 +19933,7 @@ mod tests {
     /// defect this area has produced.
     ///
     /// IBM Plex Sans advertises `liga` — one rule, `f + i -> fi` — and GPOS
-    /// `kern`. Both fire under egui 0.35, on ordinary words: "purification",
+    /// `kern`. Both fire under egui 0.38, on ordinary words: "purification",
     /// "modified", "verification". That is recorded rather than fixed, because it
     /// is not a correctness bug HERE and the reason is checkable: no proportional
     /// text in this app carries a position-to-index mapping. The sequence grid,
@@ -19870,7 +20175,7 @@ mod tests {
                 "{family:?} resolves to {got:?}, which includes the icon face. Phosphor \
                  covers a-z with a zero `hmtx` advance and carries 1,513 ligature rules; \
                  in a text chain it takes a 60-base lowercase row from 414.00 pt to \
-                 115.00 pt and every click in the sequence view lands on the wrong base. \
+                 0.00 pt and every click in the sequence view lands on the wrong base. \
                  It belongs in {:?} and nowhere else.",
                 *ICON_FAMILY
             );
@@ -20074,9 +20379,10 @@ mod tests {
     ///
     /// **THE THIRD OF NOTICE'S FOUR REASONS FOR REJECTING AN ICON FONT WAS THIS
     /// ONE, AND UNLIKE THE FIRST IT IS NOT ANSWERED BY THE FAMILY ISOLATION AT
-    /// ALL.** `Atoms::text()` (egui 0.35 `atomics/atoms.rs:51`) concatenates every
-    /// text atom with a space and `Button` hands the result to
-    /// `WidgetInfo::labeled` (`widgets/button.rs:401`), so the obvious spelling —
+    /// ALL.** `Atoms::text()` (egui 0.38 `atomics/atoms.rs:51`, the same line it
+    /// was at 0.35) concatenates every text atom with a space and `Button` hands
+    /// the result to `WidgetInfo::labeled` (`widgets/button.rs:392`, nine lines up
+    /// from where it was), so the obvious spelling —
     /// `ui.button((ICON_UNDO, "Undo"))` — names the control `"\u{E08A} Undo"` for
     /// accesskit, which is on in this binary. [`button_with_icon`] reserves the
     /// space with an empty `Atom` and paints the glyph instead, and this is what
@@ -20099,7 +20405,7 @@ mod tests {
         // would then be about nothing.
         let mut update = None;
         for _ in 0..2 {
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let out = ctx.run_headless(egui::RawInput::default(), |ui| {
                 button_with_icon(ui, ICON_UNDO, "Undo");
                 button_with_icon(ui, ICON_REDO, "Redo");
             });
@@ -20461,7 +20767,7 @@ mod tests {
         };
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run_ui(win.clone(), |ui| {
+            let out = ctx.run_headless(win.clone(), |ui| {
                 app.top_bar(ui);
             });
             shapes = flat_shapes(&out.shapes);
@@ -20637,8 +20943,13 @@ mod tests {
             ),
             // The four licence texts vendored on 2026-07-30 for the faces
             // `default_fonts` embeds. Each is byte-identical to the copy in
-            // epaint_default_fonts-0.35.0/fonts/, which is what makes a recipient
-            // able to check it against the crate.
+            // epaint_default_fonts-0.38.1/fonts/, which is what makes a recipient
+            // able to check it against the crate -- RE-CHECKED AGAINST 0.38.1 AT
+            // THE EGUI 0.38 UPGRADE, all four still identical. There is no fifth
+            // text for the `egui-icons.ttf` that 0.38 added: the crate's own
+            // `egui-icons.txt` says its licence is emoji-icon-font's, which is
+            // already here, and NOTICE records the subset check that confirms
+            // it.
             (
                 "the Hack MIT + Bitstream Vera text",
                 include_bytes!("../fonts/Hack-MIT-and-BitstreamVera.txt"),
@@ -20665,7 +20976,7 @@ mod tests {
             ),
             // The icon face, added 2026-07-30. It arrives through a crate like the
             // four above, but unlike them it is a face this project CHOSE, and the
-            // `=0.13.0` pin in Cargo.toml exists so that this digest and the bytes
+            // `=0.15.0` pin in Cargo.toml exists so that this digest and the bytes
             // cannot drift apart. If `cargo update` were ever able to move it, this
             // assertion is what would notice.
             (
@@ -20945,8 +21256,8 @@ mod tests {
     ///
     /// `IconData::default()` is that value by eframe's own test:
     /// `AppTitleIconSetter::new` compares against exactly it with `==`
-    /// (eframe-0.35.0/src/native/app_icon.rs:17-21), and egui-winit's
-    /// `to_winit_icon` asks `is_empty()` (egui-winit-0.35.0/src/lib.rs:2165).
+    /// (eframe-0.38.1/src/native/app_icon.rs:16-21), and egui-winit's
+    /// `to_winit_icon` asks `is_empty()` (egui-winit-0.38.1/src/lib.rs:2493).
     /// Both are asserted, and so is the other arm: a bare launch gets
     /// [`ICON_RGBA`] and nothing less.
     ///
@@ -21199,13 +21510,14 @@ mod tests {
         // than to a number written twice. `pl_draw::font::REGULAR` and `BOLD`
         // are the constants the raster back end fills outlines from, which is
         // the whole reason they belong in this total.
-        for (what, len) in [
+        let vendored = [
             ("IBM Plex Mono", PLEX_MONO.len()),
             ("IBM Plex Sans", PLEX_SANS.len()),
             ("Inter SemiBold", INTER_SEMIBOLD.len()),
             ("Liberation Sans", pl_draw::font::REGULAR.len()),
             ("Liberation Sans Bold", pl_draw::font::BOLD.len()),
-        ] {
+        ];
+        for (what, len) in vendored {
             assert!(
                 faces.iter().any(|(n, b)| n == what && *b == len),
                 "NOTICE's embedded-face list has no {what} entry of {len} bytes; \
@@ -21234,11 +21546,28 @@ mod tests {
         // under bins/pl-gui/fonts and two under crates/pl-draw/fonts — and
         // NOTICE said "Two are checked in here" for one day after the second
         // pair arrived.
+        //
+        // BOTH HALVES ARE COMPUTED RATHER THAN SPELLED, and they did not used to
+        // be: this read `contains("Five are checked in here and five arrive
+        // through a crate")` with the numbers typed in, so when epaint 0.38 added
+        // a fifth `default_fonts` face the crate half became six and it failed
+        // with `NOTICE no longer splits the 11 faces into five vendored and five
+        // crate-delivered` -- a message that states the stale number as though it
+        // were the finding. The
+        // vendored count is `vendored.len()` — the same list already joined to
+        // its real lengths above — and the rest is arithmetic, so the only way to
+        // move either number now is to vendor or unvendor a face.
+        let crate_delivered = faces.len() - vendored.len();
+        let split = format!(
+            "{} are checked in here and {} arrive through a crate",
+            WORDS[vendored.len()],
+            WORDS[crate_delivered].to_lowercase()
+        );
         assert!(
-            notice.contains("Five are checked in here and five arrive through a crate"),
-            "NOTICE no longer splits the {} faces into five vendored and five \
-             crate-delivered",
-            faces.len()
+            notice.contains(&split),
+            "NOTICE lists {} faces, {} of them vendored, and does not say {split:?}",
+            faces.len(),
+            vendored.len()
         );
     }
 
@@ -21935,14 +22264,14 @@ mod tests {
         // Paint once so the scan is running at 30, then note how many times it
         // has been asked for.
         for _ in 0..2 {
-            let _ = ctx.run_ui(window(), |ui| app.side_panel(ui));
+            let _ = ctx.run_headless(window(), |ui| app.side_panel(ui));
         }
         let before = app.document().map(|d| d.orf_spawns).unwrap_or(0);
 
         // Open the combo and click "50 aa".
         let mut spot = None;
         for _ in 0..2 {
-            let out = ctx.run_ui(window(), |ui| app.side_panel(ui));
+            let out = ctx.run_headless(window(), |ui| app.side_panel(ui));
             spot = flat_shapes(&out.shapes).iter().find_map(|s| match s {
                 egui::Shape::Text(t) if t.galley.text().contains("≥30 aa") => {
                     Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
@@ -21956,11 +22285,11 @@ mod tests {
             pointer_button(at, true),
             pointer_button(at, false),
         ] {
-            let _ = ctx.run_ui(input, |ui| app.side_panel(ui));
+            let _ = ctx.run_headless(input, |ui| app.side_panel(ui));
         }
         let mut item = None;
         for _ in 0..2 {
-            let out = ctx.run_ui(window(), |ui| app.side_panel(ui));
+            let out = ctx.run_headless(window(), |ui| app.side_panel(ui));
             item = flat_shapes(&out.shapes).iter().find_map(|s| match s {
                 egui::Shape::Text(t) if t.galley.text() == "50 aa" => {
                     Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
@@ -21974,13 +22303,13 @@ mod tests {
             pointer_button(item, true),
             pointer_button(item, false),
         ] {
-            let _ = ctx.run_ui(input, |ui| app.side_panel(ui));
+            let _ = ctx.run_headless(input, |ui| app.side_panel(ui));
         }
 
         assert_eq!(app.layout.orf_min_aa, 50, "the choice did not take");
         // ...and the scan was asked again. One more frame, because
         // `refresh_orfs` runs at the top of the tab.
-        let _ = ctx.run_ui(window(), |ui| app.side_panel(ui));
+        let _ = ctx.run_headless(window(), |ui| app.side_panel(ui));
         assert!(
             app.document().map(|d| d.orf_spawns).unwrap_or(0) > before,
             "the threshold moved and the scan was never re-asked, so the strip still \
@@ -22010,7 +22339,7 @@ mod tests {
         assert_eq!(g.conditions.run_mm, 80.0, "the premise: the default");
 
         // The control exists and says what it is.
-        let out = ctx.run_ui(window(), |ui| {
+        let out = ctx.run_headless(window(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| gel_controls(ui, &mut g));
         });
         let painted: Vec<String> = flat_shapes(&out.shapes)
@@ -22106,17 +22435,19 @@ mod tests {
             ..Default::default()
         };
         let ctrl_f = egui::RawInput {
-            modifiers: cmd,
-            events: vec![egui::Event::Key {
-                key: egui::Key::F,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: cmd,
-            }],
+            events: vec![
+                egui::Event::ModifiersChanged(cmd),
+                egui::Event::Key {
+                    key: egui::Key::F,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: cmd,
+                },
+            ],
             ..window()
         };
-        let _ = ctx.run_ui(ctrl_f, |ui| {
+        let _ = ctx.run_headless(ctrl_f, |ui| {
             let keys = app.global_shortcuts(ui.ctx());
             app.find_keys(&keys);
         });
@@ -22124,7 +22455,7 @@ mod tests {
 
         // Type the query the way a user pastes one, then let a frame run.
         app.find.query = "GAATTC".into();
-        let _ = ctx.run_ui(window(), |ui| {
+        let _ = ctx.run_headless(window(), |ui| {
             let keys = app.global_shortcuts(ui.ctx());
             app.find_keys(&keys);
         });
@@ -22146,7 +22477,7 @@ mod tests {
             }],
             ..window()
         };
-        let _ = ctx.run_ui(f3, |ui| {
+        let _ = ctx.run_headless(f3, |ui| {
             let keys = app.global_shortcuts(ui.ctx());
             app.find_keys(&keys);
         });
@@ -22376,7 +22707,7 @@ mod tests {
         );
 
         // The panel lays out for real.
-        let _ = ctx.run_ui(window(), |ui| {
+        let _ = ctx.run_headless(window(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| app.primers_tab(ui));
         });
 
@@ -22547,9 +22878,9 @@ mod tests {
         let mut app = App::blank();
         app.bench.set(edited_doc("x.fa", "AAAAGAATTCTTTT"));
         // Simulate a focused text box by focusing one.
-        let id = egui::Id::new("a-box");
+        let id = egui::Id::unique("a-box");
         let mut text = String::new();
-        let _ = ctx.run_ui(window(), |ui| {
+        let _ = ctx.run_headless(window(), |ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut text).id(id));
             r.request_focus();
         });
@@ -22572,7 +22903,7 @@ mod tests {
             ..window()
         };
         let mut got = Shortcuts::default();
-        let _ = ctx.run_ui(esc, |ui| {
+        let _ = ctx.run_headless(esc, |ui| {
             let _ = ui.add(egui::TextEdit::singleline(&mut text).id(id));
             got = app.global_shortcuts(ui.ctx());
         });
@@ -22609,7 +22940,7 @@ mod tests {
             }],
             ..window()
         };
-        let _ = ctx.run_ui(f1, |ui| {
+        let _ = ctx.run_headless(f1, |ui| {
             let keys = app.global_shortcuts(ui.ctx());
             if keys.help && app.help.is_none() {
                 app.help = Some(help::Panel::default());
@@ -22621,7 +22952,7 @@ mod tests {
         // are laid out where a scrape can find them.
         let mut painted: Vec<String> = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run_ui(window(), |ui| {
+            let out = ctx.run_headless(window(), |ui| {
                 let c = ui.ctx().clone();
                 app.help_window(&c);
             });
@@ -22669,7 +23000,7 @@ mod tests {
             });
             let mut body: Vec<String> = Vec::new();
             for _ in 0..2 {
-                let out = ctx.run_ui(window(), |ui| {
+                let out = ctx.run_headless(window(), |ui| {
                     let c = ui.ctx().clone();
                     app.help_window(&c);
                 });
@@ -23040,7 +23371,7 @@ mod tests {
         let short = abandoned.short();
         let mut spot = None;
         for _ in 0..2 {
-            let out = ctx.run_ui(window(), |ui| app.side_panel(ui));
+            let out = ctx.run_headless(window(), |ui| app.side_panel(ui));
             spot = flat_shapes(&out.shapes).iter().find_map(|s| match s {
                 egui::Shape::Text(t) if t.galley.text().contains(&short) => {
                     Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
@@ -23054,7 +23385,7 @@ mod tests {
             pointer_button(at, true),
             pointer_button(at, false),
         ] {
-            let _ = ctx.run_ui(input, |ui| app.side_panel(ui));
+            let _ = ctx.run_headless(input, |ui| app.side_panel(ui));
         }
 
         assert_eq!(
@@ -23800,7 +24131,7 @@ mod tests {
             .collect(),
             ..Default::default()
         };
-        let _ = ctx.run_ui(close, |_| {});
+        let _ = ctx.run_headless(close, |_| {});
         app.close_request(&ctx);
         assert!(
             app.closing,
@@ -24594,7 +24925,7 @@ mod tests {
             !app.document().unwrap().unsaved(),
             "the premise: undoing to the opening state is clean"
         );
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             let c = ui.ctx().clone();
             app.unsaved_modal(&c);
         });
@@ -24656,10 +24987,13 @@ mod tests {
         };
         let copied = |app: &mut App, modifiers: egui::Modifiers, events: Vec<egui::Event>| {
             let ctx = test_ctx();
-            let out = ctx.run_ui(
+            // The modifier state leads the caller's events: see
+            // `menu::Chord::raw_input` for why it is an event at all.
+            let mut all = vec![egui::Event::ModifiersChanged(modifiers)];
+            all.extend(events);
+            let out = ctx.run_headless(
                 egui::RawInput {
-                    events,
-                    modifiers,
+                    events: all,
                     ..Default::default()
                 },
                 |ui| app.sequence_keys(ui, 1.0),
@@ -24775,14 +25109,16 @@ mod tests {
         let mut app = App::blank();
         assert!(!app.asking(), "the control");
         let press = egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::Z,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::COMMAND,
-            }],
-            modifiers: egui::Modifiers::COMMAND,
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+                egui::Event::Key {
+                    key: egui::Key::Z,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+            ],
             ..Default::default()
         };
         // Every gesture that raises a question about the document, and the
@@ -24799,7 +25135,7 @@ mod tests {
             then: None,
         };
         let mut fired: Vec<(&str, bool)> = Vec::new();
-        let _ = ctx.run_ui(press, |ui| {
+        let _ = ctx.run_headless(press, |ui| {
             let c = ui.ctx().clone();
             fired.push(("nothing asked", app.global_shortcuts(&c).undo));
             app.closing = true;
@@ -25135,7 +25471,7 @@ mod tests {
         );
 
         let frame = |app: &mut App, input: egui::RawInput| {
-            ctx.run_ui(input, |ui| {
+            ctx.run_headless(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| app.recovery_banner(ui));
             })
         };
@@ -25307,7 +25643,7 @@ mod tests {
 
         // Clean: no question, and nothing held back.
         let (mut app, path) = app_with_a("close-clean");
-        let _ = ctx.run_ui(close(), |_| {});
+        let _ = ctx.run_headless(close(), |_| {});
         app.close_request(&ctx);
         assert!(!app.closing, "an unedited document must not prompt");
 
@@ -25317,7 +25653,7 @@ mod tests {
             .unwrap()
             .apply(pl_core::OpKind::SetTopology(pl_core::Topology::Circular))
             .unwrap();
-        let _ = ctx.run_ui(close(), |_| {});
+        let _ = ctx.run_headless(close(), |_| {});
         app.close_request(&ctx);
         assert!(app.closing, "an edited document must prompt");
         let _ = std::fs::remove_file(&path);
@@ -25356,7 +25692,7 @@ mod tests {
             .collect(),
             ..Default::default()
         };
-        let _ = ctx.run_ui(echo, |_| {});
+        let _ = ctx.run_headless(echo, |_| {});
         app.close_request(&ctx);
         assert!(
             !app.closing,
@@ -25452,7 +25788,7 @@ mod tests {
         // The window close is requested and the guard latches.
         app.closing = true;
         let ctx = test_ctx();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             app.unsaved_modal(ui.ctx());
         });
 
@@ -25959,8 +26295,8 @@ mod tests {
         app.adopt(d);
         // Two passes, because a `Grid` sizes its columns from what the previous
         // pass measured and the first is therefore the odd one out.
-        let _ = ctx.run_ui(window(), |ui| app.file_tab(ui));
-        let out = ctx.run_ui(window(), |ui| app.file_tab(ui));
+        let _ = ctx.run_headless(window(), |ui| app.file_tab(ui));
+        let out = ctx.run_headless(window(), |ui| app.file_tab(ui));
         let texts = drawn(&out);
         assert!(
             texts.iter().any(|t| t.as_str() == "methylation"),
@@ -25985,8 +26321,8 @@ mod tests {
         let d = Document::from_bytes(&bytes, "x.dna".into(), None).expect("a readable .dna");
         assert_eq!(d.format, pl_fileio::Format::SnapGene, "the premise");
         app.adopt(d);
-        let _ = ctx.run_ui(window(), |ui| app.file_tab(ui));
-        let out = ctx.run_ui(window(), |ui| app.file_tab(ui));
+        let _ = ctx.run_headless(window(), |ui| app.file_tab(ui));
+        let out = ctx.run_headless(window(), |ui| app.file_tab(ui));
         let texts = drawn(&out);
         assert!(
             texts.iter().any(|t| t.as_str() == "none"),
@@ -27167,7 +27503,7 @@ mod tests {
     fn no_room_elides_to_nothing_and_not_to_everything() {
         let ctx = test_ctx();
         ctx.begin_pass(egui::RawInput::default());
-        egui::Area::new(egui::Id::new("t")).show(&ctx, |ui| {
+        egui::Area::new(egui::Id::unique("t")).show(&ctx, |ui| {
             for room in [0.0, -1.0, -400.0] {
                 assert_eq!(
                     elide(ui, "pKoV with His decR.dna", room),
@@ -27189,7 +27525,7 @@ mod tests {
             // which would claim a name is there when none of it can be read.
             assert_eq!(elide(ui, "pKoV", 3.0), "");
         });
-        let _ = ctx.end_pass();
+        let _ = ctx.end_pass_headless();
     }
 
     /// The whole toolbar inside the window, and nothing over the theme switch.
@@ -27237,7 +27573,7 @@ mod tests {
                 let mut shapes = Vec::new();
                 for _ in 0..2 {
                     app.status = status.to_string();
-                    let out = ctx.run_ui(win.clone(), |ui| {
+                    let out = ctx.run_headless(win.clone(), |ui| {
                         app.top_bar(ui);
                     });
                     shapes = flat_shapes(&out.shapes);
@@ -27313,14 +27649,16 @@ mod tests {
             ..Default::default()
         };
         egui::RawInput {
-            modifiers,
-            events: vec![egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }],
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
             ..Default::default()
         }
     }
@@ -27329,7 +27667,7 @@ mod tests {
     /// focus. `focused` names the box for the failure message only.
     ///
     /// It has to be a real one. This helper used to fake it with
-    /// `ctx.memory_mut(|m| m.request_focus(egui::Id::new(name)))`, and a bare
+    /// `ctx.memory_mut(|m| m.request_focus(egui::Id::unique(name)))`, and a bare
     /// id has no widget behind it — no `TextEditState`, nothing to say what
     /// kind of thing holds the focus. That is why it could not distinguish a
     /// text box from a button, and so could not have caught the defect that
@@ -27347,15 +27685,15 @@ mod tests {
         }
         let ctx = test_ctx();
         let mut text = String::new();
-        let id = focused.map(egui::Id::new);
+        let id = focused.map(egui::Id::unique);
         // One pass to build the box, so the id has `TextEditState` behind it,
         // and only then focus it.
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| build(ui, id, &mut text));
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| build(ui, id, &mut text));
         if let Some(id) = id {
             ctx.memory_mut(|m| m.request_focus(id));
         }
         let mut out = Shortcuts::default();
-        let _ = ctx.run_ui(ctrl(key), |ui| {
+        let _ = ctx.run_headless(ctrl(key), |ui| {
             out = app.global_shortcuts(ui.ctx());
             build(ui, id, &mut text);
         });
@@ -27429,7 +27767,7 @@ mod tests {
     /// The pair is reported so the assertions cannot pass vacuously. `undo`
     /// being true proves nothing if the Tab landed nowhere, which is exactly
     /// how `shortcuts_with` above is blind here: it fakes focus with
-    /// `request_focus(Id::new("features filter"))`, and a bare id has no widget
+    /// `request_focus(Id::unique("features filter"))`, and a bare id has no widget
     /// behind it, so nothing in that helper can tell a text box from a button.
     /// It could not have caught this defect and cannot verify this fix.
     fn shortcuts_after_tabbing(app: &App, key: egui::Key, tabs: usize) -> (Shortcuts, bool, bool) {
@@ -27441,13 +27779,13 @@ mod tests {
         let mut text = String::new();
         // One pass to register the widgets, then one pass per Tab: egui moves
         // focus in creation order, so the first lands on the button.
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| build(ui, &mut text));
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| build(ui, &mut text));
         for _ in 0..tabs {
-            let _ = ctx.run_ui(plain(egui::Key::Tab), |ui| build(ui, &mut text));
+            let _ = ctx.run_headless(plain(egui::Key::Tab), |ui| build(ui, &mut text));
         }
         // Before the widgets, as `update` does: see `shortcuts_with`.
         let mut out = Shortcuts::default();
-        let _ = ctx.run_ui(ctrl(key), |ui| {
+        let _ = ctx.run_headless(ctrl(key), |ui| {
             out = app.global_shortcuts(ui.ctx());
             build(ui, &mut text);
         });
@@ -27460,7 +27798,8 @@ mod tests {
 
     /// PROVEN TO FAIL at 694c4b3: the guard read `m.focused().is_some()`, and
     /// the comment justifying it said "`Button` never takes keyboard focus".
-    /// egui 0.35 builds `Button` with `.sense(Sense::click())`, which is
+    /// egui 0.38 builds `Button` with `.sense(Sense::click())`
+    /// (`widgets/button.rs:63`), which is
     /// `CLICK | FOCUSABLE`, so one Tab into the toolbar killed Ctrl+Z, Ctrl+Y,
     /// Ctrl+O and Ctrl+S for the rest of the session, silently.
     #[test]
@@ -27533,7 +27872,7 @@ mod tests {
         let ctx = test_ctx();
         ctx.begin_pass(egui::RawInput::default());
         app.design_panel(&ctx);
-        let _ = ctx.end_pass();
+        let _ = ctx.end_pass_headless();
     }
 
     #[test]
@@ -28179,7 +28518,7 @@ mod tests {
         let ctx = test_ctx();
         ctx.begin_pass(egui::RawInput::default());
         app.feature_editor(&ctx);
-        let _ = ctx.end_pass();
+        let _ = ctx.end_pass_headless();
     }
 
     /// PROVEN TO FAIL at 04afbb6: `App` had no `feature_edit` field and no
@@ -28402,7 +28741,7 @@ mod tests {
             }],
             ..window()
         };
-        let _ = ctx.run_ui(input, |ui| app.sequence_keys(ui, 0.0));
+        let _ = ctx.run_headless(input, |ui| app.sequence_keys(ui, 0.0));
     }
 
     /// The same rule for the gesture that actually makes it: a typed Backspace.
@@ -28912,7 +29251,7 @@ mod tests {
             ..window()
         });
         app.feature_editor(ctx);
-        ctx.end_pass()
+        ctx.end_pass_headless()
     }
 
     /// The colour a piece of text was drawn in, if it was drawn.
@@ -29631,7 +29970,7 @@ mod tests {
     }
 
     fn paint_out(app: &mut App, ctx: &egui::Context, input: egui::RawInput) -> egui::FullOutput {
-        ctx.run_ui(input, |ui| {
+        ctx.run_headless(input, |ui| {
             // BEFORE the panel, exactly as `App::ui` orders them, and the order
             // is the whole reason this line exists: the Find box is a text box
             // that can hold the keyboard while the sequence grid is on screen,
@@ -29671,7 +30010,7 @@ mod tests {
     /// reachable only through a harness that asks for them. Same shape as the
     /// `gel_controls` tests use.
     fn paint_tabs(app: &mut App, ctx: &egui::Context, input: egui::RawInput) -> egui::FullOutput {
-        ctx.run_ui(input, |ui| {
+        ctx.run_headless(input, |ui| {
             app.tab_strip(ui);
         })
     }
@@ -29921,11 +30260,85 @@ mod tests {
         ctx: &egui::Context,
         input: egui::RawInput,
     ) -> egui::FullOutput {
-        ctx.run_ui(input, |ui| {
+        ctx.run_headless(input, |ui| {
             app.find_bar(ui);
             app.side_panel(ui);
             app.central(ui);
         })
+    }
+
+    /// The eight view tabs sit on ONE row at the default panel width.
+    ///
+    /// `horizontal_wrapped` is deliberate and the wrap is a real fallback — see
+    /// `side_panel`, where it is what lets the splitter go below 357 pt without
+    /// painting "File" outside the clip rect and making it unclickable. What
+    /// must not happen is a wrap at the width the app OPENS at, which is this
+    /// one: a lone chip on a second row is 31 pt of every window spent on
+    /// nothing, and it reads as a layout bug rather than as a fallback.
+    ///
+    /// PROVEN TO FAIL on the egui 0.38 upgrade, before the chip padding below
+    /// was narrowed, with "a second row of view tabs at the default panel
+    /// width: File" — the eighth chip wrapped. Nothing in the suite said so.
+    /// What went red instead were three tests about the sequence grid and the
+    /// readout, two panels further down, because everything below the strip had
+    /// moved 31 pt; the cause took a shape-by-shape diff of the whole top
+    /// chrome against a pre-upgrade build to find. This test is the one that
+    /// should have failed, and the reason it is written as the number of ROWS
+    /// rather than as a position: a row count is the property, and it survives
+    /// the next 2 pt that egui adds to a button.
+    #[test]
+    fn the_view_tabs_sit_on_one_row_at_the_default_panel_width() {
+        const TABS: [&str; 8] = [
+            "Features", "Library", "Enzymes", "Sequence", "Primers", "Reads", "History", "File",
+        ];
+        let mut app = seq_app();
+        let ctx = test_ctx();
+        let win = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1_280.0, 840.0),
+            )),
+            ..Default::default()
+        };
+        // Twice: the panel's width is restored from the previous pass, so the
+        // first pass is laid out at a width the second one corrects.
+        let mut found: Vec<(String, f32)> = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run_headless(win.clone(), |ui| app.side_panel(ui));
+            found = flat_shapes(&out.shapes)
+                .iter()
+                .filter_map(|s| match s {
+                    // The strip is the top of the panel; the depth bound keeps
+                    // a tab's own NAME, painted further down by the view it
+                    // selects, from being counted as a second row of it.
+                    egui::Shape::Text(x) if x.pos.y < 90.0 => {
+                        let s = x.galley.text();
+                        TABS.contains(&s).then(|| (s.to_owned(), x.pos.y))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        for tab in TABS {
+            assert_eq!(
+                found.iter().filter(|(t, _)| t == tab).count(),
+                1,
+                "expected exactly one {tab} chip in the strip, got {found:?}"
+            );
+        }
+        let top = found.iter().map(|(_, y)| *y).fold(f32::INFINITY, f32::min);
+        // Half a chip: the labels on one row share a y to within rounding, and
+        // the next row is a full `interact_size.y` + `item_spacing.y` away.
+        let wrapped: Vec<&str> = found
+            .iter()
+            .filter(|(_, y)| *y - top > 12.0)
+            .map(|(t, _)| t.as_str())
+            .collect();
+        assert!(
+            wrapped.is_empty(),
+            "a second row of view tabs at the default panel width: {}",
+            wrapped.join(", ")
+        );
     }
 
     /// A plasmid the size of the user's, open on the Sequence tab.
@@ -29970,7 +30383,7 @@ mod tests {
             // Twice: the panel's width is restored from the previous pass.
             let mut out = Vec::new();
             for _ in 0..2 {
-                let full = ctx.run_ui(win.clone(), |ui| app.side_panel(ui));
+                let full = ctx.run_headless(win.clone(), |ui| app.side_panel(ui));
                 out = full
                     .shapes
                     .iter()
@@ -30180,7 +30593,7 @@ mod tests {
         panel.wanted = Some(0);
         app.clone_panel = Some(panel);
         let ctx = test_ctx();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             let _ = ui;
             app.clone_panel(ui.ctx());
         });
@@ -30320,7 +30733,7 @@ mod tests {
     }
 
     fn one_clone_frame(app: &mut App, ctx: &egui::Context) -> Vec<Vec<u8>> {
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.clone_panel(ui.ctx()));
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| app.clone_panel(ui.ctx()));
         product_seqs(
             app.clone_panel
                 .as_ref()
@@ -30701,6 +31114,7 @@ mod tests {
             i.events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, -240.0 - (k % 3) as f32),
+                source: egui::MouseWheelSource::Unknown,
                 modifiers: egui::Modifiers::default(),
                 phase: egui::TouchPhase::Move,
             });
@@ -30884,7 +31298,7 @@ mod tests {
             // reads `visuals().dark_mode`, and `ctx.theme()` is the preference
             // rather than the style that took.
             let mut dark = true;
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                 dark = ui.visuals().dark_mode;
             });
             assert_eq!(dark, !light, "the theme did not take");
@@ -32589,15 +33003,27 @@ mod tests {
                 );
                 // And the grid above it did not get squeezed out of existence.
                 //
-                // Six rows, and eight until 2026-09-17: at the 13 pt grid a row
-                // with its complement is 36.75 pt, so eight are 294, and the
-                // 300 pt split with the longest readout under it leaves 278 pt
-                // above — the same picture the 11.5 pt grid had at 279, 1.1
-                // rows shorter, and not a squeeze. Six rows is 220 pt, which
-                // still cannot be mistaken for a grid that vanished.
+                // Five rows; six from 2026-09-17 and eight before that. At the
+                // 13 pt grid a row with its complement is 36.75 pt, so eight are
+                // 294, and the 300 pt split with the longest readout under it
+                // once left 278 pt above — the same picture the 11.5 pt grid had
+                // at 279, 1.1 rows shorter, and not a squeeze.
+                //
+                // It now leaves 216, and the 16 pt is MEASURED rather than
+                // absorbed: shape for shape against a pre-upgrade build, egui
+                // 0.38 takes a panel's separator line out of the panel's own
+                // width (emilk/egui#8367), so this panel is 1 pt narrower than
+                // it was — and that one point pushes the header's legend onto
+                // another line, 80 pt of prose becoming 92. The remaining 4 pt
+                // is the 1 and 2 pt of rounding the rows above it picked up.
+                // Five rows is 184 pt and the split leaves 216, which still
+                // cannot be mistaken for a grid that vanished; the number is
+                // restated rather than the assertion dropped, because what it
+                // is for — a grid that is still a grid at the narrowest split
+                // the splitter allows — has not changed.
                 let g = app.seq_grid.expect("the grid was painted");
                 assert!(
-                    g.top + 6.0 * g.row_h < r.top(),
+                    g.top + 5.0 * g.row_h < r.top(),
                     "only {:.0} pt of sequence left above the readout at {width}",
                     r.top() - g.top
                 );
@@ -32629,7 +33055,7 @@ mod tests {
     ///  right: 3
     /// ```
     ///
-    /// egui 0.35's `Response::on_hover_text` (response.rs:707) delegates to
+    /// egui 0.38's `Response::on_hover_text` (`response.rs:814`) delegates to
     /// `on_hover_ui` (:645), which builds `Tooltip::for_enabled` — and that
     /// opens the popup only when `response.enabled()`. So the sentence
     /// explaining why a button is greyed out, attached with `on_hover_text` in
@@ -32659,14 +33085,14 @@ mod tests {
         app.edit.sel = None;
 
         let readout = |app: &mut App| -> Vec<String> {
-            let mut out = ctx.run_ui(window(), |ui| {
+            let mut out = ctx.run_headless(window(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| app.sequence_readout(ui));
             });
             // A tooltip is an `Area`, and an Area is positioned from what the
             // previous pass measured. Two more passes for the same reason the
             // layout test above takes three.
             for _ in 0..2 {
-                out = ctx.run_ui(window(), |ui| {
+                out = ctx.run_headless(window(), |ui| {
                     egui::CentralPanel::default().show(ui, |ui| app.sequence_readout(ui));
                 });
             }
@@ -32728,7 +33154,7 @@ mod tests {
         const RIGHT: &str = "attached with on_disabled_hover_text";
         let mut out = egui::FullOutput::default();
         for _ in 0..3 {
-            out = ctx.run_ui(window(), |ui| {
+            out = ctx.run_headless(window(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.add_enabled(false, egui::Button::new("wrong"))
                         .on_hover_text(WRONG);
@@ -32751,7 +33177,7 @@ mod tests {
         );
         assert!(
             !control.iter().any(|t| t == WRONG),
-            "egui 0.35 now shows `on_hover_text` on a DISABLED widget -- the trap this test \
+            "egui 0.38 now shows `on_hover_text` on a DISABLED widget -- the trap this test \
              and the four call sites above it exist for is gone, and all of it should be \
              re-read before anything is deleted"
         );
@@ -33039,6 +33465,7 @@ mod tests {
                             unit: egui::MouseWheelUnit::Point,
                             delta: egui::vec2(0.0, 40.0),
                             phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
                             modifiers: egui::Modifiers::default(),
                         },
                     ],
@@ -33101,6 +33528,7 @@ mod tests {
                             unit: egui::MouseWheelUnit::Point,
                             delta: egui::vec2(0.0, -400.0),
                             phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
                             modifiers: egui::Modifiers::default(),
                         },
                     ],
@@ -33187,6 +33615,7 @@ mod tests {
                             unit: egui::MouseWheelUnit::Point,
                             delta: egui::vec2(0.0, -400.0),
                             phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
                             modifiers: egui::Modifiers::default(),
                         },
                     ],
@@ -35122,7 +35551,7 @@ ATGAAACGCTAA
         };
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run_ui(input.clone(), |ui| {
+            let out = ctx.run_headless(input.clone(), |ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
@@ -35307,7 +35736,7 @@ ATGAAACGCTAA
             };
             let mut clipped = Vec::new();
             for _ in 0..2 {
-                let out = ctx.run_ui(input.clone(), |ui| {
+                let out = ctx.run_headless(input.clone(), |ui| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ui, |ui| {
@@ -35355,7 +35784,7 @@ ATGAAACGCTAA
             // And the short features are still drawn, as marks. Dropping them
             // would satisfy everything above and lose four features.
             let shapes = flat_shapes(
-                &ctx.run_ui(input.clone(), |ui| {
+                &ctx.run_headless(input.clone(), |ui| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ui, |ui| {
@@ -35422,7 +35851,7 @@ ATGAAACGCTAA
         let banner_h = 130.0;
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run_ui(input.clone(), |ui| {
+            let out = ctx.run_headless(input.clone(), |ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
@@ -36164,7 +36593,7 @@ ATGAAACGCTAA
             // Twice: the first pass lays the panel out, as the Library test
             // beneath this one documents.
             for _ in 0..2 {
-                let out = ctx.run_ui(window(), |ui| {
+                let out = ctx.run_headless(window(), |ui| {
                     app.side_panel(ui);
                 });
                 said = flat_shapes(&out.shapes)
@@ -36217,7 +36646,7 @@ ATGAAACGCTAA
         assert!(app.document().is_none(), "the premise");
         let mut said = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run_ui(window(), |ui| {
+            let out = ctx.run_headless(window(), |ui| {
                 app.side_panel(ui);
             });
             said = flat_shapes(&out.shapes)
@@ -36403,7 +36832,7 @@ ATGAAACGCTAA
         app.adopt(d);
         let mut shown = String::new();
         for _ in 0..2 {
-            let out = ctx.run_ui(window(), |ui| app.central(ui));
+            let out = ctx.run_headless(window(), |ui| app.central(ui));
             let texts = texts_in(
                 &flat_shapes(&out.shapes),
                 15.0,
@@ -36435,7 +36864,7 @@ ATGAAACGCTAA
         // only place egui will lay out a galley.
         let ctx = test_ctx();
         let mut screen_w: Vec<f64> = Vec::new();
-        let _ = ctx.run_ui(window(), |ui| {
+        let _ = ctx.run_headless(window(), |ui| {
             screen_w = texts
                 .iter()
                 .map(|t| {
@@ -37935,7 +38364,7 @@ ATGAAACGCTAA
         ctx: &egui::Context,
         input: egui::RawInput,
     ) -> Vec<(String, egui::Rect)> {
-        let out = ctx.run_ui(input, |ui| {
+        let out = ctx.run_headless(input, |ui| {
             let c = ui.ctx().clone();
             app.new_dialog(&c);
         });
@@ -38201,7 +38630,7 @@ ATGAAACGCTAA
         // things at the wrong x.
         let mut drawn: Vec<(String, egui::Rect)> = Vec::new();
         for _ in 0..2 {
-            let out = ctx.run_ui(window(), |ui| app.top_bar(ui));
+            let out = ctx.run_headless(window(), |ui| app.top_bar(ui));
             drawn = flat_shapes(&out.shapes)
                 .iter()
                 .filter_map(|s| match s {
@@ -38248,7 +38677,7 @@ ATGAAACGCTAA
     // -----------------------------------------------------------------------
 
     fn paint_window(app: &mut App, ctx: &egui::Context, input: egui::RawInput) -> egui::FullOutput {
-        ctx.run_ui(input, |ui| {
+        ctx.run_headless(input, |ui| {
             app.side_panel(ui);
             app.central(ui);
         })
@@ -38537,6 +38966,7 @@ ATGAAACGCTAA
                         unit: egui::MouseWheelUnit::Point,
                         delta: egui::vec2(0.0, dy),
                         phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
                         modifiers: egui::Modifiers::default(),
                     },
                 ],
@@ -40015,14 +40445,16 @@ ATGAAACGCTAA
     /// width is what `per_row` and therefore every caret assertion is made of.
     fn seq_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::RawInput {
         egui::RawInput {
-            modifiers,
-            events: vec![egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }],
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
             ..window()
         }
     }
@@ -40224,7 +40656,7 @@ ATGAAACGCTAA
     /// guard has to survive, and a harness that painted the windows first would
     /// not reproduce it.
     fn paint_full(app: &mut App, ctx: &egui::Context, input: egui::RawInput) -> egui::FullOutput {
-        ctx.run_ui(input, |ui| {
+        ctx.run_headless(input, |ui| {
             app.find_bar(ui);
             app.side_panel(ui);
             egui::CentralPanel::default().show(ui, |ui| {
@@ -40557,7 +40989,7 @@ ATGAAACGCTAA
             (egui::Key::O, "open"),
         ] {
             let mut got = Shortcuts::default();
-            let _ = ctx.run_ui(seq_key(key, egui::Modifiers::COMMAND), |ui| {
+            let _ = ctx.run_headless(seq_key(key, egui::Modifiers::COMMAND), |ui| {
                 got = app.global_shortcuts(ui.ctx());
                 app.side_panel(ui);
             });
@@ -40751,7 +41183,7 @@ ATGAAACGCTAA
         // writes both theme slots, so interrogating either one directly would
         // answer about the write rather than about what a widget will see.
         let mut dark = true;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
             dark = ui.visuals().dark_mode;
         });
         assert!(!dark, "the light theme did not take");
@@ -40875,6 +41307,7 @@ ATGAAACGCTAA
                             unit: egui::MouseWheelUnit::Point,
                             delta: egui::vec2(0.0, -37.0),
                             phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
                             modifiers: egui::Modifiers::default(),
                         },
                     ],
@@ -41240,7 +41673,7 @@ ATGAAACGCTAA
                     menu::Action::System(_) => Vec::new(),
                 };
                 let mut got = Vec::new();
-                let _ = ctx.run_ui(b.chord.raw_input(), |ui| {
+                let _ = ctx.run_headless(b.chord.raw_input(), |ui| {
                     got = app.global_shortcuts(ui.ctx()).commands();
                 });
                 assert_eq!(
@@ -41315,7 +41748,7 @@ ATGAAACGCTAA
                             alt,
                         };
                         let mut got = Vec::new();
-                        let _ = ctx.run_ui(chord.raw_input(), |ui| {
+                        let _ = ctx.run_headless(chord.raw_input(), |ui| {
                             got = app.global_shortcuts(ui.ctx()).commands();
                         });
                         for c in &got {
@@ -41624,7 +42057,7 @@ ATGAAACGCTAA
         // would answer no — the trap `shortcuts_with`'s doc comment records.
         fn box_(ui: &mut Ui, on: bool, text: &mut String) {
             if on {
-                ui.add(egui::TextEdit::singleline(text).id(egui::Id::new("a box")));
+                ui.add(egui::TextEdit::singleline(text).id(egui::Id::unique("a box")));
             }
         }
         for (name, asking, typing, designing) in [
@@ -41646,9 +42079,9 @@ ATGAAACGCTAA
                         .expect("a molecule with a span"),
                 );
             }
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| box_(ui, typing, &mut text));
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| box_(ui, typing, &mut text));
             if typing {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("a box")));
+                ctx.memory_mut(|m| m.request_focus(egui::Id::unique("a box")));
             }
             // The premises, all three, so "the application did nothing" cannot
             // be true for a reason nobody meant.
@@ -41691,11 +42124,11 @@ ATGAAACGCTAA
                 // a `typing` that was no longer true. The per-item assertion
                 // below is what says the premise still holds at the moment
                 // each chord is pressed.
-                let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
                     box_(ui, typing, &mut text);
                 });
                 if typing {
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("a box")));
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("a box")));
                 }
                 assert_eq!(
                     ctx.text_edit_focused(),
@@ -41703,7 +42136,7 @@ ATGAAACGCTAA
                     "{name}: the `typing` premise had gone by {m} > {label:?}"
                 );
                 let mut got = Vec::new();
-                let _ = ctx.run_ui(b.chord.raw_input(), |ui| {
+                let _ = ctx.run_headless(b.chord.raw_input(), |ui| {
                     got = app.global_shortcuts(ui.ctx()).commands();
                     box_(ui, typing, &mut text);
                 });
@@ -41741,7 +42174,7 @@ ATGAAACGCTAA
         let ctx = test_ctx();
         let mut app = App::blank();
         app.bench.set(edited_doc("x.fa", "AAAACCCCGGGGTTTT"));
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let out = ctx.run_headless(egui::RawInput::default(), |ui| {
             app.act(ui.ctx(), menu::Command::Quit);
         });
         let root = out

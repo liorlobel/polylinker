@@ -555,7 +555,7 @@ struct View {
 
 /// Where the pan-and-zoom lives, named once.
 ///
-/// **A FIXED id, where this was `ui.id().with("map-view")`.** Two places read
+/// **A FIXED id, where this was `ui.scope_id().with("map-view")`.** Two places read
 /// it now: this pane, which owns the gestures, and the Map/Gel strip above it,
 /// which reports the magnification and offers the way back to fit. Derived
 /// from the drawing `Ui`'s own id it was reachable only from inside `show`,
@@ -563,7 +563,7 @@ struct View {
 /// stable name and threading the state up through the caller. There is exactly
 /// one map, so it gets one name.
 pub fn view_id() -> egui::Id {
-    egui::Id::new("pl-map-view")
+    egui::Id::unique("pl-map-view")
 }
 
 /// The map's magnification when it is NOT at fit, and `None` when it is.
@@ -983,7 +983,7 @@ pub fn show(
         );
     }
     if let Some((at, full)) = &out.caption_full {
-        ui.interact(*at, ui.id().with("caption"), Sense::hover())
+        ui.interact(*at, ui.scope_id().with("caption"), Sense::hover())
             .on_hover_text(full);
     }
     // One line, and the highest-value one in this group: it is the only thing
@@ -3134,6 +3134,7 @@ fn draw_linear(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RunHeadless;
 
     /// The run walk, at every x across a merged label and at a shortened one.
     ///
@@ -3415,7 +3416,7 @@ mod tests {
             };
             let mut texts: Vec<String> = Vec::new();
             for _ in 0..2 {
-                let frame = ctx.run_ui(input.clone(), |ui| {
+                let frame = ctx.run_headless(input.clone(), |ui| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ui, |ui| {
@@ -3874,7 +3875,7 @@ mod tests {
         // Two passes: egui's first frame has no galley cache and the map measures
         // its own labels to decide the radius.
         for _ in 0..2 {
-            let frame = ctx.run_ui(input.clone(), |ui| {
+            let frame = ctx.run_headless(input.clone(), |ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
@@ -4341,7 +4342,7 @@ mod tests {
             ..Default::default()
         };
         let render = |input: egui::RawInput| {
-            let _ = ctx.run_ui(input, |ui| {
+            let _ = ctx.run_headless(input, |ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
@@ -4410,7 +4411,7 @@ mod tests {
             ..Default::default()
         };
         let render = |input: egui::RawInput| {
-            let _ = ctx.run_ui(input, |ui| {
+            let _ = ctx.run_headless(input, |ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
@@ -4921,7 +4922,7 @@ mod tests {
         };
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let frame = ctx.run_ui(input.clone(), |ui| {
+            let frame = ctx.run_headless(input.clone(), |ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
@@ -5079,7 +5080,7 @@ mod tests {
             };
             let mut shapes = Vec::new();
             for _ in 0..2 {
-                let frame = ctx.run_ui(input.clone(), |ui| {
+                let frame = ctx.run_headless(input.clone(), |ui| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ui, |ui| {

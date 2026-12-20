@@ -1270,7 +1270,7 @@ jobs:
       #
       # `--locked` carries more weight here than in any other step. The floor is
       # set by the dependency graph and not by this workspace's own code -- what
-      # rejected 1.91 was eight egui 0.35 crates declaring 1.92 -- so a resolver
+      # rejects 1.94 is nine egui 0.38 crates declaring 1.95 -- so a resolver
       # free to pick different versions would be measuring a different floor
       # from the one that ships.
       #
@@ -1666,8 +1666,9 @@ jobs:
   # (LLVM 20.1.2, 256 bits)` against a 1.3.275 instance, so it did take the
   # Vulkan path and not wgpu's GLES-over-EGL one, and eframe's default adapter
   # request DOES accept a CPU adapter -- which the sources say too
-  # (wgpu-core instance.rs:481 filters only on `force_fallback_adapter` and
-  # surface compatibility, `power_preference` merely sorts).
+  # (wgpu-core 30.0.2 instance.rs:480 filters only on `force_fallback_adapter`
+  # and surface compatibility, `power_preference` merely sorts; it was
+  # instance.rs:481 at wgpu 29.0.4 and the logic is unchanged).
   #
   # THE LINUX LEG TOOK TWO RED RUNS, and both were real defects rather than
   # flake, which is the argument for this job existing at all:
@@ -1788,16 +1789,19 @@ jobs:
       # first. WGPU_BACKEND=vulkan is
       # what keeps wgpu off its GLES-over-EGL backend, which would be a second
       # llvmpipe run wearing wgpu's name -- "vulkan" and "vk" are the spellings
-      # `Backends::from_comma_list` accepts (wgpu-types 29.0.4 backend.rs:181),
+      # `Backends::from_comma_list` accepts (wgpu-types 30.0.2 backend.rs:182),
       # and `egui-wgpu`'s `WgpuSetupCreateNew` default reads it through
-      # `Backends::from_env()` (setup.rs:241), so the variable does reach the
+      # `Backends::from_env()` (egui-wgpu 0.38.1 setup.rs:245), so the variable does reach the
       # instance.
       #
       # A CPU ADAPTER IS ACCEPTED, which was the open question here until it
       # was read rather than guessed. `wgpu-core`'s `Instance::request_adapter`
-      # (instance.rs:481) filters adapters only for `force_fallback_adapter`
+      # (instance.rs:480) filters adapters only for `force_fallback_adapter`
       # and for surface incompatibility; `power_preference` merely SORTS, with
-      # `DeviceType::Cpu` ranked last (`get_order`, instance.rs:564-571).
+      # `DeviceType::Cpu` ranked last at 5 of 5 (`get_order`,
+      # instance.rs:586-602). Re-read at wgpu 30.0.2 after the egui 0.38
+      # upgrade moved wgpu 29.0.4 -> 30.0.2: every line number here shifted and
+      # no behaviour did, and "vulkan"/"vk" are still the two spellings.
       # `egui-wgpu` passes `force_fallback_adapter: false` (lib.rs:152), which
       # means "do not REQUIRE a software rasterizer" and not "reject one". So
       # lavapipe, as the only Vulkan adapter, is selected. What is still
